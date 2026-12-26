@@ -38,6 +38,8 @@ class ScrambleTest extends TestCase
         Route::get('cursor', [ScrambleController::class, 'cursor']);
         Route::post('conflict', [ScrambleController::class, 'conflict']);
         Route::post('locked', [ScrambleController::class, 'locked']);
+        Route::get('resources', [ScrambleController::class, 'resources']);
+        Route::post('maybe', [ScrambleController::class, 'maybeCoded']);
         Scramble::configure()->routes(fn (RoutingRoute $r) => $r->getControllerClass() === ScrambleController::class);
 
         $spec = json_decode(json_encode(app(Generator::class)()), true);
@@ -83,6 +85,10 @@ class ScrambleTest extends TestCase
         [$domain] = self::variants($spec['POST /locked']['409']);
         $this->assertSame(['status', 'message', 'data', 'errors', 'code'], $domain['required']);
         $this->assertSame('PERIOD_LOCKED', $domain['properties']['code']['const'] ?? null);
+
+        [$maybe] = self::variants($spec['POST /maybe']['409']);
+        $this->assertSame(['status', 'message', 'data', 'errors'], $maybe['required'], 'a nullable code is optional: the key is omitted when null');
+        $this->assertSame('REJECTED', $maybe['properties']['code']['const'] ?? null);
     }
 
     public function test_paginated_documents_item_type_and_meta_per_paginator_kind(): void
@@ -102,5 +108,9 @@ class ScrambleTest extends TestCase
 
         [$cursor] = self::variants($spec['GET /cursor']['200']);
         $this->assertSame(['per_page', 'next_cursor', 'prev_cursor'], $cursor['properties']['meta']['required']);
+
+        [$resources] = self::variants($spec['GET /resources']['200']);
+        $this->assertSame('#/components/schemas/WidgetResource', $resources['properties']['data']['items']['$ref'] ?? null, 'items come from the resource, not the model');
+        $this->assertSame(['current_page', 'per_page', 'total', 'last_page'], $resources['properties']['meta']['required']);
     }
 }

@@ -34,7 +34,8 @@ class SupportServiceProvider extends ServiceProvider
         }
 
         // OpenAPI: exact envelope schemas for every ApiResponse call when dedoc/scramble is installed (packages' `composer openapi`).
-        if (class_exists(\Dedoc\Scramble\Scramble::class)) {
+        // interface check: the extension API it implements (tested against 0.13.55; composer conflicts with <0.13).
+        if (class_exists(\Dedoc\Scramble\Scramble::class) && interface_exists(\Dedoc\Scramble\Infer\Extensions\StaticMethodReturnTypeExtension::class)) {
             \Dedoc\Scramble\Scramble::registerExtension(Scramble\ApiResponseExtension::class);
         }
     }

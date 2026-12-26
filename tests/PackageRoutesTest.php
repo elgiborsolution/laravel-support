@@ -93,13 +93,33 @@ class PackageRoutesTest extends TestCase
         }
     }
 
-    public function test_missing_prefix_only_warns_in_console_and_registers_nothing(): void
+    public function test_missing_prefix_throws_in_route_cache(): void
+    {
+        config(['old.routes' => ['api' => ['prefix' => 'api/old']]]);
+        $saved = $_SERVER['argv'] ?? null;
+        $_SERVER['argv'] = ['artisan', 'route:cache'];
+
+        try {
+            $this->expectException(LegacyConfigException::class);
+            PackageRoutes::api('old', fn () => null);
+        } finally {
+            $_SERVER['argv'] = $saved;
+        }
+    }
+
+    public function test_missing_prefix_only_warns_in_maintenance_commands_and_registers_nothing(): void
     {
         config(['old.routes' => ['api' => ['prefix' => 'api/old']]]);
         Log::spy();
+        $saved = $_SERVER['argv'] ?? null;
+        $_SERVER['argv'] = ['artisan', 'package:discover'];
 
-        PackageRoutes::api('old', fn () => Route::get('x', fn () => 'x'));
-        PackageRoutes::webhooks('old', fn () => Route::get('y', fn () => 'y'));
+        try {
+            PackageRoutes::api('old', fn () => Route::get('x', fn () => 'x'));
+            PackageRoutes::webhooks('old', fn () => Route::get('y', fn () => 'y'));
+        } finally {
+            $_SERVER['argv'] = $saved;
+        }
 
         Log::shouldHaveReceived('warning')->twice();
         $routes = $this->routes();

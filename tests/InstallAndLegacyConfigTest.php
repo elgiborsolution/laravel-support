@@ -7,12 +7,10 @@ use ElgiborSolution\Support\Console\InstallsPackage;
 use ElgiborSolution\Support\Exceptions\LegacyConfigException;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Console\Kernel;
-use Illuminate\Contracts\Queue\Job;
-use Illuminate\Queue\Events\JobProcessing;
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\ServiceProvider;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class InstallAndLegacyConfigTest extends TestCase
 {
@@ -125,17 +123,48 @@ class InstallAndLegacyConfigTest extends TestCase
         }
     }
 
-    public function test_console_only_warns_and_queue_jobs_are_refused(): void
+    /** @return array<string, array{0: string}> */
+    public static function maintenanceCommands(): array
+    {
+        return ['vendor:publish' => ['vendor:publish'], 'package:discover' => ['package:discover'], 'install' => ['demo:install'], 'bare artisan' => ['']];
+    }
+
+    #[DataProvider('maintenanceCommands')]
+    public function test_maintenance_commands_only_warn(string $command): void
     {
         config(['l3' => ['loki' => []]]);
         Log::spy();
 
-        LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' => 'rename config/l3.php to config/loki.php']);
+        $this->withArgv($command, fn () => LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' => 'rename config/l3.php to config/loki.php']));
         Log::shouldHaveReceived('warning')->once();
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function failingCommands(): array
+    {
+        // route:cache/optimize would cache a route table without the package routes; scheduled package commands and workers run stale config.
+        return ['route:cache' => ['route:cache'], 'optimize' => ['optimize'], 'config:cache' => ['config:cache'], 'scheduled package command' => ['demo:prune'], 'queue worker' => ['queue:work'], 'migrate' => ['migrate']];
+    }
+
+    #[DataProvider('failingCommands')]
+    public function test_other_console_commands_throw(string $command): void
+    {
+        config(['l3' => ['loki' => []]]);
 
         $this->expectException(LegacyConfigException::class);
         $this->expectExceptionMessage('- config l3: rename config/l3.php to config/loki.php');
-        Event::dispatch(new JobProcessing('sync', $this->createStub(Job::class)));
+        $this->withArgv($command, fn () => LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' => 'rename config/l3.php to config/loki.php']));
+    }
+
+    private function withArgv(string $command, \Closure $callback): void
+    {
+        $saved = $_SERVER['argv'] ?? null;
+        $_SERVER['argv'] = $command === '' ? ['artisan'] : ['artisan', $command, '--no-interaction'];
+        try {
+            $callback();
+        } finally {
+            $_SERVER['argv'] = $saved;
+        }
     }
 
     public function test_env_records_only_names(): void

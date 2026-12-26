@@ -106,8 +106,8 @@ class DefaultTenantResolver implements TenantResolver
             }
         }
 
-        // Console/queue requests have no user resolver: fall back to the auth guard (Auth::setUser() in jobs).
-        $own = $this->forUser($request?->user() ?? ($this->app->bound('auth') ? $this->app->make('auth')->user() : null));
+        // No auth-guard fallback: in long-running workers it holds a stale user across jobs; background work uses runAs().
+        $own = $this->forUser($request?->user());
         $initialized = $this->stanclTenant();
         if ($initialized !== null) {
             if ($own !== null && $own !== $initialized) {

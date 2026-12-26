@@ -14,7 +14,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `Tenancy\TenantResolver` (`forUser`, `allows`, `named`, `requested`, `current`, `runAs`) + `DefaultTenantResolver`, config block `elgibor.tenancy` (secure by default, trusted-tenant request attribute).
 - `Payments\PaymentReceived` contract (with `verified()`) + `DerivesIdempotencyKey` trait + `Amount::normalize()`.
 - `Console\InstallsPackage` trait for `<pkg>:install` commands.
-- `Config\LegacyConfig::assertAbsent()` / `env()` + `LegacyConfigException` (throws on HTTP and queue, warns in console).
+- `Config\LegacyConfig::assertAbsent()` / `env()` + `LegacyConfigException` (throws everywhere except a short list of maintenance commands, which warn).
 - `bin/esol-lint` (`readme`, `money`) for package CI.
 - OpenAPI (pilot laravel-approval-flow 2.0): `Scramble\ApiResponseExtension` types every `ApiResponse` call for
   dedoc/scramble (which never analyzes vendor source): `success()`/`created()` (`data` = argument type),
@@ -25,7 +25,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Fixed (found by the pilot)
 
 - A pre-standard published `routes` block (no `prefix`) no longer breaks every artisan command: `PackageRoutes` follows
-  the `LegacyConfig` rules (throw on HTTP, warn and register nothing in the console). New `@internal`
-  `LegacyConfig::raise()`.
-- `DefaultTenantResolver::current()` falls back to the auth guard's user when the request has no user resolver
-  (console, queue jobs that log a user in).
+  the `LegacyConfig` rules. New `@internal` `LegacyConfig::raise()`.
+- `LegacyConfig` throws in the console too (a warning let `route:cache` cache a route table without the package
+  routes), except in the maintenance commands (`LegacyConfig::MAINTENANCE_COMMANDS`, `<pkg>:install`).
+- `DefaultTenantResolver::current()` documents that it never uses the auth guard's user (stale across jobs in
+  long-running workers); background work uses `runAs()`.
+- Scramble extension registered only when its extension interface exists; `conflict` with `dedoc/scramble <0.13`.
+  A nullable `code` argument documents `code` as optional.
+- `.gitattributes` keeps tests and dev files out of dist archives.

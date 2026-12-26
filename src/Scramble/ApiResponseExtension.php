@@ -98,7 +98,9 @@ final class ApiResponseExtension implements StaticMethodReturnTypeExtension
         ];
         $code = $event->getArg('code', 3, new NullType);
         if (! $code instanceof NullType) {
-            $items[] = new ArrayItemType_('code', $code);
+            // ApiResponse omits `code` when it is null, so a nullable argument makes the key optional, never null.
+            $nullable = $code instanceof Union && array_filter($code->types, fn (Type $t) => $t instanceof NullType) !== [];
+            $items[] = new ArrayItemType_('code', $nullable ? Union::wrap(array_values(array_filter($code->types, fn (Type $t) => ! $t instanceof NullType))) : $code, $nullable);
         }
 
         return $this->response($status, $items);

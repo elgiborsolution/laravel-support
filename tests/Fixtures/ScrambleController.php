@@ -5,6 +5,7 @@ namespace ElgiborSolution\Support\Tests\Fixtures;
 use ElgiborSolution\Support\Http\ApiResponse;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Resources\Json\JsonResource;
 
 /** Dual-shape endpoints in the pattern every package uses; documented by tests/ScrambleTest.php. */
 final class ScrambleController
@@ -46,6 +47,26 @@ final class ScrambleController
     public function locked(): JsonResponse
     {
         return ApiResponse::error('Period 2026-11 is locked.', 409, null, 'PERIOD_LOCKED');
+    }
+
+    public function resources(): JsonResponse
+    {
+        return ApiResponse::paginated(WidgetResource::collection(Widget::query()->paginate(20)));
+    }
+
+    public function maybeCoded(): JsonResponse
+    {
+        return ApiResponse::error('Rejected', 409, null, request()->boolean('coded') ? 'REJECTED' : null);
+    }
+}
+
+/** @mixin Widget */
+final class WidgetResource extends JsonResource
+{
+    /** @return array{id: int, label: string} */
+    public function toArray($request): array
+    {
+        return ['id' => $this->id, 'label' => (string) $this->name];
     }
 }
 
