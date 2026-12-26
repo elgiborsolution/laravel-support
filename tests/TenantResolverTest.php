@@ -145,6 +145,16 @@ class TenantResolverTest extends TestCase
         $this->assertSame('7', $this->resolver()->current(), 'restored after an exception');
     }
 
+    public function test_console_falls_back_to_the_auth_user(): void
+    {
+        // The console request predates the auth provider, so it has no user resolver; jobs log users in via Auth.
+        $this->app['request']->setUserResolver(fn () => null);
+        $this->assertNull($this->resolver()->current());
+
+        $this->app['auth']->guard()->setUser(new GenericUser(['id' => 1, 'tenant_id' => 7]));
+        $this->assertSame('7', $this->resolver()->current());
+    }
+
     public function test_initialized_stancl_tenant_is_used_and_checked(): void
     {
         FakeTenancy::initialize('9');

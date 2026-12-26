@@ -63,8 +63,16 @@ final class LegacyConfig
             return;
         }
 
-        $exception = new LegacyConfigException("{$package}: your config still uses removed settings (see the package's UPGRADE.md):\n".implode("\n", $found));
+        self::raise(new LegacyConfigException("{$package}: your config still uses removed settings (see the package's UPGRADE.md):\n".implode("\n", $found)));
+    }
 
+    /**
+     * Throws on HTTP; in the console only warns (log + STDERR) and refuses every queued job with the exception.
+     *
+     * @internal shared by assertAbsent() and PackageRoutes
+     */
+    public static function raise(LegacyConfigException $exception): void
+    {
         if (! app()->runningInConsole()) {
             throw $exception;
         }

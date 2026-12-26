@@ -32,5 +32,10 @@ class SupportServiceProvider extends ServiceProvider
         if (method_exists($handler, 'renderable')) { // @phpstan-ignore function.alreadyNarrowedType (contract has no renderable())
             $handler->renderable(fn (Throwable $e, Request $request) => $this->app->make(ApiExceptionRenderer::class)->render($e, $request));
         }
+
+        // OpenAPI: exact envelope schemas for ApiResponse::paginated()/error() when dedoc/scramble is installed (packages' `composer openapi`).
+        if (class_exists(\Dedoc\Scramble\Scramble::class)) {
+            \Dedoc\Scramble\Scramble::registerExtension(Scramble\ApiResponseExtension::class);
+        }
     }
 }

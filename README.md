@@ -64,6 +64,13 @@ return ApiResponse::error('Period is locked.', 409, null, 'ACCOUNTING_PERIOD_LOC
 `status` is always the HTTP status code (int); `message` is never null (defaults to the HTTP reason phrase). Simple pages have
 `meta: {current_page, per_page, has_more}`, cursor pages `meta: {per_page, next_cursor, prev_cursor}`.
 
+OpenAPI: with dedoc/scramble installed (packages' `composer openapi`), the
+`ApiResponse::enabled() ? ApiResponse::x(...) : response()->json(...)` pattern documents both shapes (`anyOf`):
+`success()`/`created()` are inferred from their source per call site, and the provider registers
+`Scramble\ApiResponseExtension` for `paginated()` (item type of the paginator + `meta` of its kind) and `error()`
+(`code` only when passed). Boot `SupportServiceProvider` in the package's `tools/openapi.php` (`providers` knob).
+Keep the call inline in the controller (a helper that hides the `ApiResponse` call needs its own return type).
+
 ### Route groups
 
 ```php
@@ -76,8 +83,9 @@ PackageRoutes::webhooks('accounting', function () { /* provider callbacks */ });
 PackageRoutes::api('approval-flow', $adminRoutes, ['prefix' => config('approval-flow.routes.admin_prefix')]);
 ```
 
-`enabled` false registers nothing (no prefix needed). A missing `routes.prefix` throws `LegacyConfigException` (an
-old published config replaced the whole `routes` array). `api()` groups cannot be nested (`LogicException`).
+`enabled` false registers nothing (no prefix needed). A missing `routes.prefix` (an old published config replaced the
+whole `routes` array) follows the `LegacyConfig` rules: HTTP requests throw `LegacyConfigException`; in the console
+it only warns and registers none of those routes, so artisan still works. `api()` groups cannot be nested (`LogicException`).
 Apps can mark their own routes so the envelope renderer also handles them:
 `Route::group(PackageRoutes::marker('app'), fn () => ...)`. Missing `middleware` defaults to `['api', 'auth:api']`, missing
 `webhook_middleware` to `['api']`.
@@ -108,7 +116,7 @@ Order of `current()`: `runAs()` tenant; a tenant named by the route parameter or
 (`api()` groups or `marker()`), returned only when the gate allows it (or, without the gate, when it equals the
 user's own tenant; route and header naming different tenants is a 403); the request attribute
 `elgibor.trusted_tenant`; the initialized stancl tenant (403 if the user's own tenant differs); the user's own
-tenant. Without a user a named tenant must equal `elgibor.trusted_tenant`, which only the app's own service-auth
+tenant (the request's user; in the console, where the request has no user resolver, the auth guard's user). Without a user a named tenant must equal `elgibor.trusted_tenant`, which only the app's own service-auth
 middleware may set (`$request->attributes->set(DefaultTenantResolver::TRUSTED_ATTRIBUTE, $tenant)`); else 403.
 A route-model-bound `{tenantId}` works when the model has `getTenantKey()` (or is an Eloquent model); other objects 403.
 
