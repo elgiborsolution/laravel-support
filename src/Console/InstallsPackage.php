@@ -8,6 +8,9 @@ use Illuminate\Support\Arr;
  * Helpers for a package's `<pkg>:install {--force}` command. Idempotent: publishing skips files
  * that already exist unless --force is given; nothing is migrated or overwritten silently.
  *
+ * Migrations registered with publishesMigrations() get a new timestamp on every publish, so
+ * "skip existing" does not protect them: guard such tags with publishedMigrationExists().
+ *
  * @mixin \Illuminate\Console\Command
  */
 trait InstallsPackage
@@ -20,6 +23,12 @@ trait InstallsPackage
         foreach ($tags as $tag) {
             $this->call('vendor:publish', ['--tag' => $tag, '--force' => $force]);
         }
+    }
+
+    /** Is a migration ending in $suffix (e.g. 'create_bni_billings_table.php') already in database/migrations? */
+    protected function publishedMigrationExists(string $suffix): bool
+    {
+        return (glob(database_path('migrations/*'.$suffix)) ?: []) !== [];
     }
 
     /** Tells the app how to create the package's abilities (config('<key>.permissions'), nested allowed). */

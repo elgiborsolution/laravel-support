@@ -18,14 +18,18 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 /**
- * Renders exceptions as the envelope, only on routes registered with PackageRoutes::api().
- * Returns null everywhere else, so the host app's other responses never change.
+ * Renders exceptions as the envelope, only when the app enabled the envelope and only on routes
+ * marked by PackageRoutes. Returns null everywhere else, so legacy rendering and the host app's other
+ * responses never change. Render callbacks the app registered earlier (bootstrap/app.php withExceptions)
+ * run first and win.
+ *
+ * @internal registered by SupportServiceProvider; not part of the public API
  */
 final class ApiExceptionRenderer
 {
     public function render(Throwable $e, Request $request): ?JsonResponse
     {
-        if (PackageRoutes::packageOf($request) === null || $e instanceof HttpResponseException) {
+        if (! ApiResponse::enabled() || PackageRoutes::packageOf($request) === null || $e instanceof HttpResponseException) {
             return null;
         }
 
@@ -47,9 +51,14 @@ final class ApiExceptionRenderer
         $status = $e->getStatusCode();
         $message = $e->getMessage();
 
-        // Laravel turns ModelNotFoundException into a 404 whose message names the model class.
-        if ($status === 404 && ($message === '' || $e->getPrevious() instanceof ModelNotFoundException || $e->getPrevious() instanceof RecordsNotFoundException)) {
+        // A wrapped cause (e.g. ModelNotFoundException naming the model class) never reaches the client.
+        if ($status === 404 && ($message === '' || $e->getPrevious() !== null)) {
             $message = 'Not found.';
+        }
+
+        // 5xx text may carry internals: hidden unless app.debug.
+        if ($status >= 500 && ! config('app.debug')) {
+            $message = 'Server error.';
         }
 
         return ApiResponse::error($message !== '' ? $message : (Response::$statusTexts[$status] ?? 'Error'), $status, null, null, $e->getHeaders());

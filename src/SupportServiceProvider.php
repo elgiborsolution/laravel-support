@@ -16,7 +16,8 @@ class SupportServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/elgibor.php', 'elgibor');
 
         $this->app->singleton(ApiExceptionRenderer::class);
-        $this->app->bind(TenantResolver::class, fn ($app) => $app->make(config('elgibor.tenancy.resolver')));
+        // scoped: runAs() state never leaks between requests or jobs.
+        $this->app->scoped(TenantResolver::class, fn ($app) => $app->make(config('elgibor.tenancy.resolver')));
     }
 
     public function boot(): void
@@ -25,7 +26,8 @@ class SupportServiceProvider extends ServiceProvider
             $this->publishes([__DIR__.'/../config/elgibor.php' => config_path('elgibor.php')], 'elgibor-config');
         }
 
-        // Scoped inside the renderer: only routes registered with PackageRoutes::api() are affected.
+        // Inactive unless elgibor.responses.envelope; then only marked package routes are affected.
+        // App render callbacks registered earlier (withExceptions) run first and win.
         $handler = $this->app->make(ExceptionHandler::class);
         if (method_exists($handler, 'renderable')) { // @phpstan-ignore function.alreadyNarrowedType (contract has no renderable())
             $handler->renderable(fn (Throwable $e, Request $request) => $this->app->make(ApiExceptionRenderer::class)->render($e, $request));

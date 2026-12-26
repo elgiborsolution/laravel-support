@@ -54,13 +54,28 @@ class PackageRoutesTest extends TestCase
 
     public function test_disabled_registers_nothing(): void
     {
-        config(['off.routes' => ['enabled' => false, 'prefix' => 'off']]);
+        config(['off.routes' => ['enabled' => false]]); // no prefix needed when disabled
         $before = count(Route::getRoutes()->getRoutes());
 
         PackageRoutes::api('off', fn () => Route::get('a', fn () => 'ok'));
         PackageRoutes::webhooks('off', fn () => Route::post('b', fn () => 'ok'));
 
         $this->assertCount($before, Route::getRoutes()->getRoutes());
+    }
+
+    public function test_nested_api_groups_are_refused(): void
+    {
+        config(['a.routes' => ['prefix' => 'a'], 'b.routes' => ['prefix' => 'b']]);
+
+        $this->expectException(\LogicException::class);
+        PackageRoutes::api('a', fn () => PackageRoutes::api('b', fn () => null));
+    }
+
+    public function test_apps_can_mark_their_own_routes(): void
+    {
+        Route::group(PackageRoutes::marker('app') + ['prefix' => 'api/app'], fn () => Route::get('orders', fn () => 'ok'));
+
+        $this->assertSame('app', $this->routes()['api/app/orders']->getAction(PackageRoutes::ACTION));
     }
 
     public function test_missing_prefix_fails_loudly(): void

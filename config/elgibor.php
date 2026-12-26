@@ -4,18 +4,38 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Responses
+    |--------------------------------------------------------------------------
+    |
+    | Opt-in per app. false (default): every Elgibor package answers exactly as
+    | before (legacy bodies and error rendering). true: package API routes answer
+    | with the envelope {status, message, data, errors} and their exceptions are
+    | rendered as the envelope (host-app routes and webhooks never change).
+    |
+    */
+    'responses' => [
+        'envelope' => (bool) env('ELGIBOR_RESPONSE_ENVELOPE', false),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Tenancy (one block for every Elgibor package)
     |--------------------------------------------------------------------------
     |
     | Packages ask ElgiborSolution\Support\Tenancy\TenantResolver which tenant
     | the current request acts in. The default resolver:
-    |   1. a tenant named by the route parameter or header is used only when the
-    |      authenticated user may access it: the `gate` decides when defined
-    |      (Gate::define('elgibor.tenant-access', fn ($user, string $tenantId) => ...)),
-    |      otherwise the user's `user_attribute` must equal it; else 403;
-    |   2. else the stancl/tenancy tenant when initialized (403 if the user's own
+    |   0. inside TenantResolver::runAs($tenant, ...) returns $tenant (jobs, schedules);
+    |   1. a tenant named by the route parameter or header (read on package routes
+    |      only) is used only when the authenticated user may access it: the `gate`
+    |      decides when defined (Gate::define('elgibor.tenant-access',
+    |      fn ($user, string $tenantId) => ...)), otherwise the user's
+    |      `user_attribute` must equal it; else 403. Without a user it must equal
+    |      the request attribute `elgibor.trusted_tenant`, which only the app's own
+    |      service-auth middleware may set; else 403;
+    |   2. else the trusted tenant attribute, if set;
+    |   3. else the stancl/tenancy tenant when initialized (403 if the user's own
     |      tenant differs);
-    |   3. else the user's `user_attribute` (null = central / single-tenant).
+    |   4. else the user's `user_attribute` (null = central / single-tenant).
     |
     */
     'tenancy' => [
@@ -33,10 +53,6 @@ return [
 
         // Gate that decides tenant access when defined (receives the tenant key string).
         'gate' => 'elgibor.tenant-access',
-
-        // Accept a named tenant without an authenticated user (service-to-service behind
-        // your own token check). Off: such requests get 403.
-        'trust_header_without_user' => false,
 
         // Read the initialized stancl/tenancy tenant when the package is installed.
         'stancl' => true,

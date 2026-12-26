@@ -12,19 +12,31 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * The ecosystem JSON envelope: {status, message, data, errors}, plus `meta` on pages
- * and `code` on domain errors. `status` repeats the HTTP status; `message` is never null.
+ * and `code` on domain errors. `status` repeats the HTTP status (int); `message` is never null.
+ *
+ * The envelope is opt-in per app (config elgibor.responses.envelope). Packages keep their legacy
+ * response next to it, byte-identical:
+ *
+ *   return ApiResponse::enabled() ? ApiResponse::created($tpl) : response()->json($tpl, 201);
  */
 final class ApiResponse
 {
+    /** Does this app want the envelope (and envelope error rendering on package routes)? */
+    public static function enabled(): bool
+    {
+        return (bool) config('elgibor.responses.envelope', false);
+    }
+
     /** @param  array<string, string|string[]>  $headers */
     public static function success(mixed $data = null, ?string $message = null, int $status = 200, array $headers = []): JsonResponse
     {
         return self::make($status, $message, $data, null, [], $headers);
     }
 
-    public static function created(mixed $data = null, ?string $message = null): JsonResponse
+    /** @param  array<string, string|string[]>  $headers */
+    public static function created(mixed $data = null, ?string $message = null, array $headers = []): JsonResponse
     {
-        return self::success($data, $message, 201);
+        return self::success($data, $message, 201, $headers);
     }
 
     /**

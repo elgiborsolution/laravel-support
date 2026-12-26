@@ -1,4 +1,4 @@
-# elgiborsolution/laravel-support
+# elgibor-solution/laravel-support
 
 Shared contracts for the Elgibor Laravel packages: JSON API envelope, package-scoped exception rendering,
 standard route groups, tenant resolver, payment event contract, install-command helpers and CI lints.
@@ -7,12 +7,12 @@ Namespace `ElgiborSolution\Support`.
 ## Install
 
 ```bash
-composer require elgiborsolution/laravel-support
+composer require elgibor-solution/laravel-support
 php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 ```
 
-- Provider `ElgiborSolution\Support\SupportServiceProvider` is auto-discovered. No migrations, routes or env keys
-  required (optional `ELGIBOR_TENANT_USER_ATTRIBUTE`).
+- Provider `ElgiborSolution\Support\SupportServiceProvider` is auto-discovered. No migrations or routes. Optional
+  env: `ELGIBOR_RESPONSE_ENVELOPE` (default false), `ELGIBOR_TENANT_USER_ATTRIBUTE`.
 - Publish tag: `elgibor-config`.
 - Every Elgibor package requires it; apps rarely use it directly except to change tenancy rules or listen to
   `PaymentReceived`.
@@ -21,17 +21,18 @@ php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 
 | Class | Purpose |
 |---|---|
-| `Http\ApiResponse` | `success(mixed $data = null, ?string $message = null, int $status = 200, array $headers = [])`, `created($data = null, ?string $message = null)`, `paginated(LengthAwarePaginator\|Paginator\|CursorPaginator\|ResourceCollection $page, ?string $message = null)`, `error(string $message, int $status, mixed $errors = null, ?string $code = null, array $headers = [])` → `JsonResponse` |
-| `Http\PackageRoutes` | `api(string $configKey, Closure $routes, array $attributes = [])` (prefix + `middleware`, marks routes for envelope errors), `webhooks(string $configKey, Closure $routes, array $attributes = [])` (prefix + `webhook_middleware`, not marked), `packageOf(Request): ?string`, const `ACTION` = `elgibor_package` (route action key) |
-| `Exceptions\ApiExceptionRenderer` | `render(Throwable, Request): ?JsonResponse`; registered by the provider with `ExceptionHandler::renderable()`; null for non-`api()` routes |
+| `Http\ApiResponse` | `enabled(): bool` (config `elgibor.responses.envelope`), `success(mixed $data = null, ?string $message = null, int $status = 200, array $headers = [])`, `created($data = null, ?string $message = null, array $headers = [])`, `paginated(LengthAwarePaginator\|Paginator\|CursorPaginator\|ResourceCollection $page, ?string $message = null)`, `error(string $message, int $status, mixed $errors = null, ?string $code = null, array $headers = [])` → `JsonResponse` |
+| `Http\PackageRoutes` | `api(string $configKey, Closure $routes, array $attributes = [])` (prefix + `middleware`, marks routes for envelope errors; `LogicException` when nested), `webhooks(string $configKey, Closure $routes, array $attributes = [])` (prefix + `webhook_middleware`, not marked), `marker(string $owner): array` (group attributes marking app routes), `packageOf(Request): ?string`, const `ACTION` = `elgibor_package` (route action key) |
+| `Exceptions\ApiExceptionRenderer` | `@internal`. `render(Throwable, Request): ?JsonResponse`; registered by the provider with `ExceptionHandler::renderable()` (app callbacks run first); null when the envelope is off or the route is unmarked |
 | `Contracts\ApiException` | Domain exceptions: `status(): int`, `errorCode(): string` → rendered with `code` |
-| `Tenancy\TenantResolver` | `forUser(?Authenticatable): ?string`, `allows(Authenticatable, string $tenantId): bool`, `current(?Request = null): ?string` (throws `AuthorizationException`) |
-| `Tenancy\DefaultTenantResolver` | Default binding (config `elgibor.tenancy.resolver`) |
-| `Payments\PaymentReceived` | `provider()`, `channel()`, `reference()`, `amount(): string`, `currency()`, `paidAt(): DateTimeImmutable`, `tenant(): ?string`, `raw(): array`, `idempotencyKey()` |
+| `Tenancy\TenantResolver` | `forUser(?Authenticatable): ?string`, `allows(Authenticatable, string $tenantId): bool`, `named(Request): ?string` (unauthorized), `requested(Request): ?string`, `current(?Request = null): ?string` (both throw `AuthorizationException`), `runAs(?string $tenant, Closure): mixed` |
+| `Tenancy\DefaultTenantResolver` | Default binding (config `elgibor.tenancy.resolver`, scoped); const `TRUSTED_ATTRIBUTE` = `elgibor.trusted_tenant` |
+| `Payments\PaymentReceived` | `provider()`, `channel()`, `reference()`, `amount(): string`, `currency()`, `verified(): bool`, `paidAt(): DateTimeImmutable`, `tenant(): ?string`, `raw(): array`, `idempotencyKey()` |
 | `Payments\DerivesIdempotencyKey` | Trait implementing `idempotencyKey()` |
-| `Console\InstallsPackage` | Trait for `<pkg>:install {--force}`: `publishTags(array $tags)`, `permissionsHint(string $configKey)`, `nextSteps(array $steps)` |
-| `Config\LegacyConfig` | `assertAbsent(string $package, array $removed)` → throws `Exceptions\LegacyConfigException` |
-| `Lint\Lint` + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
+| `Payments\Amount` | `normalize(string\|int): string` → `"150000.00"`; throws `InvalidArgumentException` on floats/signs/>2 decimals |
+| `Console\InstallsPackage` | Trait for `<pkg>:install {--force}`: `publishTags(array $tags)`, `publishedMigrationExists(string $suffix)`, `permissionsHint(string $configKey)`, `nextSteps(array $steps)` |
+| `Config\LegacyConfig` | `env(array $names): array` (call in config files), `assertAbsent(string $package, string $configKey, array $removed, array $removedEnv = [])` → `Exceptions\LegacyConfigException` on HTTP/queue, warning in console |
+| `Lint\Lint` (`@internal`) + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
 
 Routes: none.
 
@@ -39,11 +40,11 @@ Routes: none.
 
 `config/elgibor.php`, key `elgibor`:
 
+- `responses.envelope`: false (`ELGIBOR_RESPONSE_ENVELOPE`). Off = legacy bodies + Laravel rendering everywhere.
 - `tenancy.resolver`: class bound to `TenantResolver`.
 - `tenancy.user_attribute`: user attribute holding the tenant key (`tenant_id`).
-- `tenancy.header` (`X-Tenant`) / `tenancy.route_parameter` (`tenantId`): where a request may name a tenant; null disables.
+- `tenancy.header` (`X-Tenant`) / `tenancy.route_parameter` (`tenantId`): where a request may name a tenant (package routes only); null disables.
 - `tenancy.gate`: `elgibor.tenant-access`; when defined it decides access to a named tenant.
-- `tenancy.trust_header_without_user`: false.
 - `tenancy.stancl`: use the initialized stancl/tenancy tenant (true).
 
 ## Permissions
@@ -52,29 +53,39 @@ None.
 
 ## Events
 
-None fired. `Payments\PaymentReceived` is implemented by the paid events of laravel-payment-bni / -bri / -bca.
+None fired. `Payments\PaymentReceived` is implemented by the paid events of laravel-payment-bni / -bri.
 
 ## Testing in apps
 
 - Envelope: assert with `assertExactJson(['status' => 422, 'message' => ..., 'data' => null, 'errors' => [...]])` or
   `assertJsonPath('data.id', ...)`.
+- Envelope: set `config(['elgibor.responses.envelope' => true])` in tests of the envelope mode; packages test both modes.
 - Tenancy: `actingAs($user)` with the user attribute set; define `Gate::define('elgibor.tenant-access', ...)` to test
-  cross-tenant access; bind a stub `TenantResolver` to force a tenant.
+  cross-tenant access; wrap code in `runAs('t1', ...)` or bind a stub `TenantResolver` to force a tenant.
 - Payments: dispatch any `PaymentReceived` implementation (an anonymous class using `DerivesIdempotencyKey`) to test
   journal listeners without a bank package.
 
 ## Invariants (do not break)
 
-- The renderer acts only on routes registered with `PackageRoutes::api()`; it must never change host-app responses
-  or webhook responses (provider formats).
+- The envelope is opt-in: with `elgibor.responses.envelope` false the renderer returns null and packages answer
+  byte-identically to their legacy shape.
+- The renderer acts only on marked routes (`PackageRoutes::api()` / `marker()`); it must never change host-app
+  responses or webhook responses (provider formats). App render callbacks win.
 - Envelope keys and order: `status`, `message`, `data`, `errors`, then optional `meta` (pages), `code` (domain
-  errors), `debug` (only with `app.debug`). `message` is never null. 500s never expose exception text unless `app.debug`.
-- 404s never name the model class.
-- Tenancy is secure by default: a client-named tenant is used only after the gate or user-attribute check; no user
-  = 403 unless `trust_header_without_user`.
-- `PaymentReceived::amount()` is a decimal string with exactly two decimals, never float; `idempotencyKey()` <= 191 chars.
+  errors), `debug` (only with `app.debug`). `message` is never null. `status` is always the HTTP int. 5xx never expose exception text unless `app.debug`.
+- 404s never name the model class (also when wrapping a previous exception).
+- TenantResolver: `runAs()` wins and always restores (finally); header/route are read only on package routes; a
+  client-named tenant is used only after the gate or user-attribute check; no user = 403 unless it equals the
+  `elgibor.trusted_tenant` request attribute (set only by app middleware, never from client input); `named()` never
+  authorizes, so callers must `allows()` after their model lookup; unsupported route objects = 403.
+- PaymentReceived: fired once per verified, first-time settlement, after commit; getters return plain values captured
+  at settle time (queued listeners must not need a model re-fetch); `amount()` is a decimal string with exactly two
+  decimals, never float; `tenant()` is never `''`/`'default'`; `idempotencyKey()` <= 191 chars, parts rawurlencoded,
+  format never changes in 1.x (it is stored in journals).
 - Install helpers are idempotent: never overwrite published files without `--force`, never migrate.
-- Keep the package small: only what the shared contracts need. Changing a public signature = major for every package.
+- LegacyConfig: throws on HTTP and in queue jobs, only warns in console; env checks read `<key>.removed_env` (config:cache safe).
+- Keep the package small: only what the shared contracts need. 1.x is strictly compatible; changing a public
+  signature = major for every package.
 
 ## Working on this repo
 

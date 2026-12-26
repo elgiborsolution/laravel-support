@@ -1,48 +1,54 @@
-# elgiborsolution/laravel-support
+# elgibor-solution/laravel-support
 
 Small shared layer for the Elgibor Laravel packages, so every package answers, routes, resolves tenants
 and reports payments the same way:
 
-- `ApiResponse`: the JSON envelope `{status, message, data, errors}` (+ `meta` on pages, `code` on domain errors).
-- `PackageRoutes`: standard route groups from `config('<pkg>.routes')`; errors on a package's API routes render
-  as the envelope, the host app's other routes are untouched.
+- `ApiResponse`: the JSON envelope `{status, message, data, errors}` (+ `meta` on pages, `code` on domain errors),
+  opt-in per app (`ELGIBOR_RESPONSE_ENVELOPE`, default off: every package answers exactly as before).
+- `PackageRoutes`: standard route groups from `config('<pkg>.routes')`; with the envelope on, errors on a package's
+  API routes render as the envelope, the host app's other routes are untouched.
 - `TenantResolver`: one contract and one config block for "which tenant does this request act in".
-- `PaymentReceived`: one event contract for bank packages (BNI, BRI, BCA), so apps write journals one way.
+- `PaymentReceived` + `Amount`: one event contract for bank packages (BNI, BRI), so apps write journals one way.
 - `InstallsPackage`: helpers for each package's `<pkg>:install` command.
-- `LegacyConfig`: a package major fails at boot (with instructions) when the app still has removed config keys.
+- `LegacyConfig`: a package major fails loudly (with instructions) when the app still has removed config keys or env vars.
 - `esol-lint`: CI checks for README headings and float use in money paths.
 
 ## Installation
 
 ```bash
-composer require elgiborsolution/laravel-support
-php artisan vendor:publish --tag=elgibor-config   # optional: config/elgibor.php (tenancy)
+composer require elgibor-solution/laravel-support
+php artisan vendor:publish --tag=elgibor-config   # optional: config/elgibor.php (envelope, tenancy)
 ```
 
-Packages require it themselves; apps only publish the config when they change tenancy rules.
+Packages require it themselves; apps only publish the config when they change tenancy rules. To switch every
+Elgibor package to the envelope set `ELGIBOR_RESPONSE_ENVELOPE=true`.
 The service provider is auto-discovered. No migrations, no routes. PHP ^8.3, Laravel 12 or 13.
 
 ## Configuration
 
-`config/elgibor.php` (key `elgibor`) has one block, `tenancy`:
+`config/elgibor.php` (key `elgibor`):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `resolver` | `DefaultTenantResolver` | Class bound to `TenantResolver`. |
-| `user_attribute` | `tenant_id` (`ELGIBOR_TENANT_USER_ATTRIBUTE`) | User attribute (dot notation) holding the user's tenant key. |
-| `header` | `X-Tenant` | Header naming a tenant; `null` disables. |
-| `route_parameter` | `tenantId` | Route parameter naming a tenant; `null` disables. |
-| `gate` | `elgibor.tenant-access` | When this Gate is defined it decides access to a named tenant (`fn ($user, string $tenantId)`). |
-| `trust_header_without_user` | `false` | Accept a named tenant without an authenticated user. |
-| `stancl` | `true` | Use the initialized stancl/tenancy tenant. |
+| `responses.envelope` | `false` (`ELGIBOR_RESPONSE_ENVELOPE`) | Package API routes answer and render errors as the envelope. Off = legacy bodies and Laravel's rendering, byte-identical to the previous package versions. |
+| `tenancy.resolver` | `DefaultTenantResolver` | Class bound to `TenantResolver`. |
+| `tenancy.user_attribute` | `tenant_id` (`ELGIBOR_TENANT_USER_ATTRIBUTE`) | User attribute (dot notation) holding the user's tenant key. |
+| `tenancy.header` | `X-Tenant` | Header naming a tenant (read on package routes only); `null` disables. |
+| `tenancy.route_parameter` | `tenantId` | Route parameter naming a tenant (package routes only); `null` disables. |
+| `tenancy.gate` | `elgibor.tenant-access` | When this Gate is defined it decides access to a named tenant (`fn ($user, string $tenantId)`). |
+| `tenancy.stancl` | `true` | Use the initialized stancl/tenancy tenant. |
 
 ### Response envelope
+
+Packages answer in both shapes; the legacy shape stays the default:
 
 ```php
 use ElgiborSolution\Support\Http\ApiResponse;
 
+return ApiResponse::enabled() ? ApiResponse::success($report) : response()->json($report); // package controllers
+
 return ApiResponse::success($model, 'Saved');            // 200
-return ApiResponse::created($model);                      // 201, message "Created"
+return ApiResponse::created($model, null, ['Location' => $url]); // 201, message "Created"
 return ApiResponse::paginated($query->paginate($perPage)); // data = items, meta = page info
 return ApiResponse::error('Period is locked.', 409, null, 'ACCOUNTING_PERIOD_LOCKED');
 ```
@@ -55,7 +61,7 @@ return ApiResponse::error('Period is locked.', 409, null, 'ACCOUNTING_PERIOD_LOC
  "errors": {"name": ["The name field is required."]}}
 ```
 
-`message` is never null (defaults to the HTTP reason phrase). Simple pages have
+`status` is always the HTTP status code (int); `message` is never null (defaults to the HTTP reason phrase). Simple pages have
 `meta: {current_page, per_page, has_more}`, cursor pages `meta: {per_page, next_cursor, prev_cursor}`.
 
 ### Route groups
@@ -70,29 +76,41 @@ PackageRoutes::webhooks('accounting', function () { /* provider callbacks */ });
 PackageRoutes::api('approval-flow', $adminRoutes, ['prefix' => config('approval-flow.routes.admin_prefix')]);
 ```
 
-`enabled` false registers nothing. A missing `routes.prefix` throws `LegacyConfigException` (an old published
-config replaced the whole `routes` array). Missing `middleware` defaults to `['api', 'auth:api']`, missing
+`enabled` false registers nothing (no prefix needed). A missing `routes.prefix` throws `LegacyConfigException` (an
+old published config replaced the whole `routes` array). `api()` groups cannot be nested (`LogicException`).
+Apps can mark their own routes so the envelope renderer also handles them:
+`Route::group(PackageRoutes::marker('app'), fn () => ...)`. Missing `middleware` defaults to `['api', 'auth:api']`, missing
 `webhook_middleware` to `['api']`.
 
-Exceptions on `api()` routes render as the envelope: validation 422 (with `errors`), 401 `Unauthenticated.`,
-403, 404 `Not found.` (never the model class), other HTTP exceptions with their status and headers,
-`Contracts\ApiException` with its `status()` and `code`, anything else 500 `Server error.` (exception message and
-`debug` only when `app.debug`). `HttpResponseException` and exceptions with their own `render()` keep their
-response. Webhook groups and host routes keep Laravel's rendering. Exceptions are still reported as usual.
+With the envelope on, exceptions on `api()` routes render as the envelope: validation 422 (with `errors`), 401 `Unauthenticated.`,
+403, 404 `Not found.` (never the model class, also for a 404 wrapping another exception), other HTTP exceptions
+with their status and headers (5xx text is `Server error.` unless `app.debug`), `Contracts\ApiException` with its
+`status()` and `code`, anything else 500 `Server error.` (exception message and `debug` only when `app.debug`). `HttpResponseException` and exceptions with their own `render()` keep their
+response. Webhook groups and host routes keep Laravel's rendering. Exceptions are still reported as usual. Render callbacks
+the app registers in `bootstrap/app.php` (`withExceptions(...)->render(...)`) run first and win. With the envelope
+off the renderer does nothing.
 
 ### Tenancy
 
 ```php
 use ElgiborSolution\Support\Tenancy\TenantResolver;
 
-$tenant = app(TenantResolver::class)->current($request); // ?string, AuthorizationException (403) if not allowed
-$own = app(TenantResolver::class)->forUser($user);       // ?string, never reads the request
-$ok = app(TenantResolver::class)->allows($user, $id);    // same check for a tenant named elsewhere (body field)
+$tenants = app(TenantResolver::class);
+$tenant = $tenants->current($request);   // ?string, AuthorizationException (403) if not allowed
+$asked = $tenants->requested($request);  // only the tenant the request names (authorized), else null
+$raw = $tenants->named($request);        // the named tenant, NOT authorized (look up a model first, then allows())
+$own = $tenants->forUser($user);         // ?string, never reads the request
+$ok = $tenants->allows($user, $id);      // same check for a tenant named elsewhere (body field, model key)
+$tenants->runAs($schedule->tenant_id, fn () => $export->run()); // jobs/schedules: current() returns it inside
 ```
 
-A tenant named by the route parameter or header is returned only when the gate allows it (or, without the gate,
-when it equals the user's own tenant); route and header naming different tenants is a 403. Otherwise the
-initialized stancl tenant is used (403 if the user's own tenant differs), else the user's own tenant.
+Order of `current()`: `runAs()` tenant; a tenant named by the route parameter or header, only on package routes
+(`api()` groups or `marker()`), returned only when the gate allows it (or, without the gate, when it equals the
+user's own tenant; route and header naming different tenants is a 403); the request attribute
+`elgibor.trusted_tenant`; the initialized stancl tenant (403 if the user's own tenant differs); the user's own
+tenant. Without a user a named tenant must equal `elgibor.trusted_tenant`, which only the app's own service-auth
+middleware may set (`$request->attributes->set(DefaultTenantResolver::TRUSTED_ATTRIBUTE, $tenant)`); else 403.
+A route-model-bound `{tenantId}` works when the model has `getTenantKey()` (or is an Eloquent model); other objects 403.
 
 ### Install commands
 
@@ -107,7 +125,10 @@ class InstallCommand extends Command
 
     public function handle(): int
     {
-        $this->publishTags(['bni-config', 'bni-migrations']); // skips existing files unless --force
+        $this->publishTags(['bni-config']);                   // skips existing files unless --force
+        if (! $this->publishedMigrationExists('_create_bni_billings_table.php')) {
+            $this->publishTags(['bni-migrations']);           // timestamped copies: guard against duplicates
+        }
         $this->permissionsHint('bni');                        // from config('bni.permissions')
         $this->nextSteps(['php artisan migrate', 'Set BNI_CLIENT_ID, BNI_VA_SECRET, BNI_VA_PREFIX in .env']);
 
@@ -116,13 +137,27 @@ class InstallCommand extends Command
 }
 ```
 
+Migrations registered with `publishesMigrations()` get a new timestamp on every publish, so use
+`publishedMigrationExists()` (or plain `publishes()`) to keep reruns idempotent.
+
 ### Removed config keys
 
 ```php
-LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', ['l3' => 'rename config/l3.php to config/loki.php']);
+// package config file: remember which removed env vars are set (survives config:cache, stores names only)
+'removed_env' => LegacyConfig::env(['ACCOUNTING_TENANCY_REQUIRE_GATE']),
+
+// service provider boot()
+LegacyConfig::assertAbsent('elgibor-solution/laravel-accounting', 'accounting', [
+    'routes.api_prefix' => 'use accounting.routes.prefix',
+    'tenancy.header' => ['use elgibor.tenancy.header', 'X-Tenant'], // only when changed from the old default
+], ['ACCOUNTING_TENANCY_REQUIRE_GATE' => 'define Gate elgibor.tenant-access instead']);
+LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' => 'rename config/l3.php to config/loki.php']);
 ```
 
-Throws `LegacyConfigException` listing every removed key still present.
+Paths are relative to the config key (`''` = the whole key). A removed key counts when its value is non-null (and,
+with an old default, differs from it). HTTP requests throw `LegacyConfigException` listing everything found;
+console commands only warn (log + STDERR) so `about`, `<pkg>:install` and `config:clear` still work, and queue
+workers refuse every job with the exception.
 
 ## Permissions
 
@@ -130,28 +165,43 @@ None. The package registers no routes and checks no abilities itself.
 
 ## Events
 
-None fired. `Payments\PaymentReceived` is the contract bank packages' paid events implement:
+None fired. `Payments\PaymentReceived` is the contract bank packages' paid events implement (one event per
+signature-verified, first-time settled payment, fired after commit; getters return values captured at settle time):
 
 | Method | Returns |
 |---|---|
-| `provider()` | `bni`, `bri`, `bca`, ... |
+| `provider()` | `bni`, `bri`, ... |
 | `channel()` | `va` or `qris` |
 | `reference()` | provider payment request id |
-| `amount()` | decimal string, two decimals (`"150000.00"`), never float |
-| `currency()` | `IDR` |
-| `paidAt()` | `DateTimeImmutable` |
-| `tenant()` | tenant key or null |
+| `amount()` | decimal string, two decimals (`"150000.00"`, see `Amount::normalize()`), never float |
+| `currency()` | ISO 4217 from the payload, else the provider's only currency (`IDR`) |
+| `verified()` | amount checked against a stored bill (false only where the package allows unbilled payments) |
+| `paidAt()` | `DateTimeImmutable`: provider time, else settle time |
+| `tenant()` | tenant key or null (never `''` or `'default'`) |
 | `raw()` | provider payload (no secrets) |
-| `idempotencyKey()` | `{provider}:{channel}:{tenant\|-}:{reference}` (sha256 form above 191 chars); trait `DerivesIdempotencyKey` |
+| `idempotencyKey()` | `{provider}:{channel}:{tenant}:{reference}`, tenant empty when null, parts rawurlencoded (sha256 form above 191 chars); trait `DerivesIdempotencyKey` |
+
+A queued listener (register with `Event::listen(PaymentReceived::class, WritePaymentJournal::class)`):
 
 ```php
-Event::listen(PaymentReceived::class, function (PaymentReceived $payment) {
-    app(JournalService::class)->journalByMapping([
-        'service_code' => 'YOUR_PAYMENT_SERVICE',  // your laravel-accounting service + mapping keys
-        'idempotency_key' => $payment->idempotencyKey(),
-        'items' => [['mapping_key' => 'bank', 'amount' => $payment->amount()]],
-    ]);
-});
+use ElgiborSolution\Support\Payments\PaymentReceived;
+use Illuminate\Contracts\Queue\ShouldQueue;
+
+class WritePaymentJournal implements ShouldQueue
+{
+    public function handle(PaymentReceived $payment): void
+    {
+        if (! $payment->verified()) {
+            return; // or route to manual review
+        }
+
+        app(JournalService::class)->journalByMapping([
+            'service_code' => 'YOUR_PAYMENT_SERVICE',  // your laravel-accounting service + mapping keys
+            'idempotency_key' => $payment->idempotencyKey(),
+            'items' => [['mapping_key' => 'bank', 'amount' => $payment->amount()]],
+        ]);
+    }
+}
 ```
 
 ## Testing
@@ -174,7 +224,9 @@ Mark an intentional line with `// money-lint: ignore <reason>`.
 
 ## Upgrading
 
-First release (1.0.0). Future breaking changes will be listed in UPGRADE.md.
+First release (1.0.0). 1.x stays strictly compatible: public signatures, config keys and the envelope shape
+(pinned by tests) only change in a major, listed in UPGRADE.md. Classes marked `@internal` (`ApiExceptionRenderer`,
+`Lint`) are not part of that promise.
 
 ## License
 

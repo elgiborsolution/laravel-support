@@ -5,7 +5,11 @@ namespace ElgiborSolution\Support\Lint;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 
-/** CI checks shared by every package (run through bin/esol-lint). Each returns a list of problems. */
+/**
+ * CI checks shared by every package. Each returns a list of problems.
+ *
+ * @internal the public interface is the bin/esol-lint CLI
+ */
 final class Lint
 {
     /** README H2 headings every package has, in this order (other H2 headings may sit between). */
@@ -29,10 +33,25 @@ final class Lint
             return ["{$file}: not found"];
         }
 
-        preg_match_all('/^## (.+?)\s*$/m', (string) file_get_contents($file), $m);
-        $headings = $m[1];
+        $headings = [];
+        $fenced = false;
+        foreach (preg_split('/\R/', (string) file_get_contents($file)) ?: [] as $line) {
+            if (preg_match('/^\s*(```|~~~)/', $line)) {
+                $fenced = ! $fenced; // headings inside code examples do not count
+
+                continue;
+            }
+            if (! $fenced && preg_match('/^## (.+?)\s*$/', $line, $m)) {
+                $headings[] = $m[1];
+            }
+        }
 
         $problems = [];
+        foreach (array_count_values($headings) as $heading => $count) {
+            if ($count > 1 && in_array($heading, self::README_HEADINGS, true)) {
+                $problems[] = "{$file}: '## {$heading}' appears {$count} times";
+            }
+        }
         $last = -1;
         foreach (self::README_HEADINGS as $required) {
             $at = array_search($required, $headings, true);

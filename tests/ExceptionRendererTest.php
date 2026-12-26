@@ -10,13 +10,25 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+class TeapotException extends RuntimeException
+{
+}
 
 class ExceptionRendererTest extends TestCase
 {
     protected function defineEnvironment($app): void
     {
         $app['config']->set('demo.routes', ['enabled' => true, 'prefix' => 'api/demo', 'middleware' => []]);
+        $app['config']->set('elgibor.responses.envelope', true);
+
+        // Simulates bootstrap/app.php withExceptions(): registered before the support provider boots.
+        $app->afterResolving(ExceptionHandler::class, function ($handler) {
+            $handler->renderable(fn (TeapotException $e) => response()->json(['app' => 'wins'], 418));
+        });
     }
 
     protected function defineRoutes($router): void
@@ -42,6 +54,9 @@ class ExceptionRendererTest extends TestCase
                 }
             },
             'crash' => fn () => throw new RuntimeException('SQLSTATE secret detail'),
+            'unavailable' => fn () => abort(503, 'Redis at 10.0.0.5 down'),
+            'wrapped-404' => fn () => throw new NotFoundHttpException('No query results for App\\Secret', new RuntimeException('x')),
+            'app-callback' => fn () => throw new TeapotException('teapot'),
             'custom-response' => fn () => throw new HttpResponseException(response('teapot', 418)),
         ];
 
@@ -81,6 +96,38 @@ class ExceptionRendererTest extends TestCase
             ->assertExactJson(['status' => 404, 'message' => 'Not found.', 'data' => null, 'errors' => null]);
         $this->getJson('api/demo/abort-404')->assertStatus(404)->assertJsonPath('message', 'Data picker not found.');
         $this->getJson('api/demo/abort-404-empty')->assertStatus(404)->assertJsonPath('message', 'Not found.');
+    }
+
+    public function test_wrapped_404_and_5xx_text_are_hidden(): void
+    {
+        config(['app.debug' => false]);
+        $this->getJson('api/demo/wrapped-404')->assertStatus(404)->assertJsonPath('message', 'Not found.');
+        $this->getJson('api/demo/unavailable')->assertStatus(503)
+            ->assertExactJson(['status' => 503, 'message' => 'Server error.', 'data' => null, 'errors' => null]);
+    }
+
+    public function test_app_render_callbacks_registered_first_win(): void
+    {
+        $this->getJson('api/demo/app-callback')->assertStatus(418)->assertExactJson(['app' => 'wins']);
+    }
+
+    public function test_envelope_off_keeps_legacy_rendering_byte_identical(): void
+    {
+        config(['app.debug' => false]);
+        $legacy = [];
+        foreach (['crash', 'missing-model', 'validation', 'forbidden', 'domain'] as $uri) {
+            config(['elgibor.responses.envelope' => false]);
+            $package = $this->getJson("api/demo/{$uri}");
+            $legacy[$uri] = [$package->status(), $package->getContent()];
+        }
+
+        // Same exceptions on a host route (never enveloped) render identically.
+        $this->assertSame([500, $this->getJson('host/crash')->getContent()], $legacy['crash']);
+        $this->assertSame($this->getJson('host/missing-model')->getContent(), $legacy['missing-model'][1]);
+        $this->assertSame(422, $legacy['validation'][0]);
+        $this->assertStringNotContainsString('"status"', $legacy['validation'][1]);
+        $this->assertStringNotContainsString('"status"', $legacy['forbidden'][1]);
+        $this->assertSame(500, $legacy['domain'][0], 'domain exceptions are the package\'s own business in legacy mode');
     }
 
     public function test_http_exception_keeps_headers(): void

@@ -25,6 +25,20 @@ class ApiResponseTest extends TestCase
         $this->assertSame(201, $response->getStatusCode());
         $this->assertSame('Created', $response->getData(true)['message']);
         $this->assertSame('OK', ApiResponse::success()->getData(true)['message']);
+        $this->assertSame('/items/1', ApiResponse::created(['id' => 1], null, ['Location' => '/items/1'])->headers->get('Location'));
+    }
+
+    public function test_envelope_is_opt_in(): void
+    {
+        $this->assertFalse(ApiResponse::enabled(), 'default off');
+        config(['elgibor.responses.envelope' => true]);
+        $this->assertTrue(ApiResponse::enabled());
+    }
+
+    public function test_envelope_bytes_are_pinned(): void
+    {
+        // 1.x compatibility: key order and encoding of the envelope never change.
+        $this->assertSame('{"status":422,"message":"Bad.","data":null,"errors":{"a":["b"]},"code":"X"}', ApiResponse::error('Bad.', 422, ['a' => ['b']], 'X')->getContent());
     }
 
     public function test_resources_are_resolved_without_wrapping(): void
