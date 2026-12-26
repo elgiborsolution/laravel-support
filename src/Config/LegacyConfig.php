@@ -13,11 +13,23 @@ use Symfony\Component\Console\Input\ArgvInput;
  */
 final class LegacyConfig
 {
-    /** Console commands that only warn; plus every `<pkg>:install`. */
+    /** Console commands that only warn; plus each package's own install command (installCommand()). */
     public const MAINTENANCE_COMMANDS = [
         'package:discover', 'vendor:publish', 'config:clear', 'cache:clear', 'optimize:clear', 'route:clear',
         'about', 'list', 'help',
     ];
+
+    /** @var array<string, string> config key => that package's install command */
+    private static array $installCommands = [];
+
+    /**
+     * Declares the package's own `<pkg>:install` command (call in register()), so stale config of THIS config key
+     * only warns there. Any other `*:install` (passport:install, another package's) throws like a normal command.
+     */
+    public static function installCommand(string $configKey, string $command): void
+    {
+        self::$installCommands[$configKey] = $command;
+    }
 
     /**
      * Call from the package config file so removed env vars are still seen after config:cache:
@@ -68,17 +80,17 @@ final class LegacyConfig
             return;
         }
 
-        self::raise(new LegacyConfigException("{$package}: your config still uses removed settings (see the package's UPGRADE.md):\n".implode("\n", $found)));
+        self::raise(new LegacyConfigException("{$package}: your config still uses removed settings (see the package's UPGRADE.md):\n".implode("\n", $found)), $configKey);
     }
 
     /**
-     * Throws, except in the maintenance commands (MAINTENANCE_COMMANDS, `<pkg>:install`), which only warn (log + STDERR).
+     * Throws, except in MAINTENANCE_COMMANDS and the install command declared for $configKey, which only warn (log + STDERR).
      *
      * @internal shared by assertAbsent() and PackageRoutes
      */
-    public static function raise(LegacyConfigException $exception): void
+    public static function raise(LegacyConfigException $exception, ?string $configKey = null): void
     {
-        if (! app()->runningInConsole() || ! self::isMaintenanceCommand()) {
+        if (! app()->runningInConsole() || ! self::isMaintenanceCommand($configKey)) {
             throw $exception;
         }
 
@@ -88,11 +100,12 @@ final class LegacyConfig
         }
     }
 
-    private static function isMaintenanceCommand(): bool
+    private static function isMaintenanceCommand(?string $configKey): bool
     {
         // Providers boot before the command is resolved, so read it from argv (bare `artisan` lists commands).
         $command = (new ArgvInput)->getFirstArgument() ?? 'list';
 
-        return in_array($command, self::MAINTENANCE_COMMANDS, true) || str_ends_with($command, ':install');
+        return in_array($command, self::MAINTENANCE_COMMANDS, true)
+            || ($configKey !== null && (self::$installCommands[$configKey] ?? null) === $command);
     }
 }

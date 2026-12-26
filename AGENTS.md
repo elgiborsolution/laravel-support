@@ -31,7 +31,7 @@ php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 | `Payments\DerivesIdempotencyKey` | Trait implementing `idempotencyKey()` |
 | `Payments\Amount` | `normalize(string\|int): string` → `"150000.00"`; throws `InvalidArgumentException` on floats/signs/>2 decimals |
 | `Console\InstallsPackage` | Trait for `<pkg>:install {--force}`: `publishTags(array $tags)`, `publishedMigrationExists(string $suffix)`, `permissionsHint(string $configKey)`, `nextSteps(array $steps)` |
-| `Config\LegacyConfig` | `env(array $names): array` (call in config files), `assertAbsent(string $package, string $configKey, array $removed, array $removedEnv = [])` → `Exceptions\LegacyConfigException` everywhere except a warning in `MAINTENANCE_COMMANDS` + `*:install`; `raise(LegacyConfigException)` (`@internal`, same semantics, used by `PackageRoutes`) |
+| `Config\LegacyConfig` | `env(array $names): array` (call in config files), `assertAbsent(string $package, string $configKey, array $removed, array $removedEnv = [])` → `Exceptions\LegacyConfigException` everywhere except a warning in `MAINTENANCE_COMMANDS` and the install command declared for that config key; `installCommand(string $configKey, string $command)` (call in `register()`); `raise(LegacyConfigException, ?string $configKey = null)` (`@internal`, same semantics, used by `PackageRoutes`) |
 | `Scramble\ApiResponseExtension` (`@internal`) | dedoc/scramble return-type extension for every `ApiResponse` call (`success`, `created`, `paginated`, `error`); registered by the provider only when Scramble is installed (inert at runtime) |
 | `Lint\Lint` (`@internal`) + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
 
@@ -84,7 +84,7 @@ None fired. `Payments\PaymentReceived` is implemented by the paid events of lara
   decimals, never float; `tenant()` is never `''`/`'default'`; `idempotencyKey()` <= 191 chars, parts rawurlencoded,
   format never changes in 1.x (it is stored in journals).
 - Install helpers are idempotent: never overwrite published files without `--force`, never migrate.
-- LegacyConfig: throws everywhere (HTTP, workers, route:cache, scheduled commands) except the maintenance commands, which warn (command read from argv: providers boot before it resolves); env checks read `<key>.removed_env` (config:cache safe).
+- LegacyConfig: throws everywhere (HTTP, workers, route:cache, scheduled commands) except the maintenance commands and the package's own declared install command (never any `*:install`), which warn (command read from argv: providers boot before it resolves); env checks read `<key>.removed_env` (config:cache safe).
 - `current()` never reads the auth guard (stale user in long-running workers): background work must use `runAs()`.
 - Scramble does not analyze vendor source: any new `ApiResponse` method needs a case in `Scramble\ApiResponseExtension` (tests/ScrambleTest.php).
 - Keep the package small: only what the shared contracts need. 1.x is strictly compatible; changing a public

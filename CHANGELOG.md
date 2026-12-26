@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [1.1.0] - unreleased
+
+### Added
+
+- `LegacyConfig::installCommand(string $configKey, string $command)`: a package declares its own `<pkg>:install`;
+  stale config under that key only warns there.
+
+### Fixed
+
+- `LegacyConfig` no longer treats every `*:install` command as maintenance: a third-party install
+  (`passport:install`) or another package's install ran with a stale config after only a warning. Now only the
+  install command declared for the config key of the finding warns; any other `*:install` throws. Packages that
+  have not declared one get no install exception (their users republish with `vendor:publish --force`).
+  Calls of the 1.0 API keep working unchanged.
+
 ## [1.0.0] - 2026-12-26
 
 ### Added
