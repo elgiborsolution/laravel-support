@@ -106,6 +106,7 @@ class DefaultTenantResolver implements TenantResolver
             }
         }
 
+        // No auth-guard fallback: in long-running workers it holds a stale user across jobs; background work uses runAs().
         $own = $this->forUser($request?->user());
         $initialized = $this->stanclTenant();
         if ($initialized !== null) {

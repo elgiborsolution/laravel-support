@@ -64,6 +64,16 @@ return ApiResponse::error('Period is locked.', 409, null, 'ACCOUNTING_PERIOD_LOC
 `status` is always the HTTP status code (int); `message` is never null (defaults to the HTTP reason phrase). Simple pages have
 `meta: {current_page, per_page, has_more}`, cursor pages `meta: {per_page, next_cursor, prev_cursor}`.
 
+OpenAPI: with dedoc/scramble installed (packages' `composer openapi`), the
+`ApiResponse::enabled() ? ApiResponse::x(...) : response()->json(...)` pattern documents both shapes (`anyOf`).
+Scramble never reads the source of vendor classes, so the provider registers `Scramble\ApiResponseExtension`, which
+types every call: `success()`/`created()` (`data` = the argument's type, `message` = the argument or the reason
+phrase), `paginated()` (item type of the paginator or resource collection + `meta` of its kind) and `error()`
+(`code` only when passed; optional when the argument is nullable, since a null code is omitted). Needs
+dedoc/scramble >= 0.13 (tested with 0.13.55).
+Boot `SupportServiceProvider` in the package's `tools/openapi.php` (`providers` knob). Keep the call inline in the
+controller (a helper that hides the `ApiResponse` call needs its own return type).
+
 ### Route groups
 
 ```php
@@ -76,8 +86,9 @@ PackageRoutes::webhooks('accounting', function () { /* provider callbacks */ });
 PackageRoutes::api('approval-flow', $adminRoutes, ['prefix' => config('approval-flow.routes.admin_prefix')]);
 ```
 
-`enabled` false registers nothing (no prefix needed). A missing `routes.prefix` throws `LegacyConfigException` (an
-old published config replaced the whole `routes` array). `api()` groups cannot be nested (`LogicException`).
+`enabled` false registers nothing (no prefix needed). A missing `routes.prefix` (an old published config replaced the
+whole `routes` array) follows the `LegacyConfig` rules: it throws `LegacyConfigException` (HTTP, workers,
+`route:cache`); in the maintenance commands it only warns and registers none of those routes. `api()` groups cannot be nested (`LogicException`).
 Apps can mark their own routes so the envelope renderer also handles them:
 `Route::group(PackageRoutes::marker('app'), fn () => ...)`. Missing `middleware` defaults to `['api', 'auth:api']`, missing
 `webhook_middleware` to `['api']`.
@@ -108,7 +119,8 @@ Order of `current()`: `runAs()` tenant; a tenant named by the route parameter or
 (`api()` groups or `marker()`), returned only when the gate allows it (or, without the gate, when it equals the
 user's own tenant; route and header naming different tenants is a 403); the request attribute
 `elgibor.trusted_tenant`; the initialized stancl tenant (403 if the user's own tenant differs); the user's own
-tenant. Without a user a named tenant must equal `elgibor.trusted_tenant`, which only the app's own service-auth
+tenant (the request's user; never the auth guard's user, which a long-running worker keeps across jobs: queued
+jobs, listeners, schedules and commands name their tenant with `runAs()`). Without a user a named tenant must equal `elgibor.trusted_tenant`, which only the app's own service-auth
 middleware may set (`$request->attributes->set(DefaultTenantResolver::TRUSTED_ATTRIBUTE, $tenant)`); else 403.
 A route-model-bound `{tenantId}` works when the model has `getTenantKey()` (or is an Eloquent model); other objects 403.
 
@@ -155,9 +167,11 @@ LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' =>
 ```
 
 Paths are relative to the config key (`''` = the whole key). A removed key counts when its value is non-null (and,
-with an old default, differs from it). HTTP requests throw `LegacyConfigException` listing everything found;
-console commands only warn (log + STDERR) so `about`, `<pkg>:install` and `config:clear` still work, and queue
-workers refuse every job with the exception.
+with an old default, differs from it). `LegacyConfigException` listing everything found is thrown
+everywhere (HTTP, queue workers, scheduled commands, `route:cache`/`optimize`/`config:cache`, `migrate`), so nothing runs
+or gets cached with a stale config. Only these maintenance commands warn instead (log + STDERR), so the app can be
+fixed: `package:discover`, `vendor:publish`, `config:clear`, `cache:clear`, `optimize:clear`, `route:clear`,
+`about`, `list`, `help` and every `<pkg>:install` (`LegacyConfig::MAINTENANCE_COMMANDS`).
 
 ## Permissions
 

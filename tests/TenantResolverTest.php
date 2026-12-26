@@ -145,6 +145,16 @@ class TenantResolverTest extends TestCase
         $this->assertSame('7', $this->resolver()->current(), 'restored after an exception');
     }
 
+    public function test_console_ignores_the_auth_guard_user(): void
+    {
+        // A worker's guard keeps the last job's user; background work must name its tenant with runAs().
+        $this->app['request']->setUserResolver(fn () => null);
+        $this->app['auth']->guard()->setUser(new GenericUser(['id' => 1, 'tenant_id' => 7]));
+
+        $this->assertNull($this->resolver()->current());
+        $this->assertSame('9', $this->resolver()->runAs('9', fn () => $this->resolver()->current()));
+    }
+
     public function test_initialized_stancl_tenant_is_used_and_checked(): void
     {
         FakeTenancy::initialize('9');

@@ -4,6 +4,7 @@ namespace ElgiborSolution\Support\Tests;
 
 use ElgiborSolution\Support\Exceptions\LegacyConfigException;
 use ElgiborSolution\Support\Http\PackageRoutes;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 
 class PackageRoutesTest extends TestCase
@@ -78,11 +79,51 @@ class PackageRoutesTest extends TestCase
         $this->assertSame('app', $this->routes()['api/app/orders']->getAction(PackageRoutes::ACTION));
     }
 
-    public function test_missing_prefix_fails_loudly(): void
+    public function test_missing_prefix_fails_loudly_on_http(): void
     {
         config(['old.routes' => ['api' => ['prefix' => 'api/old']]]);
+        $console = new \ReflectionProperty($this->app, 'isRunningInConsole');
+        $console->setValue($this->app, false);
 
-        $this->expectException(LegacyConfigException::class);
-        PackageRoutes::api('old', fn () => null);
+        try {
+            $this->expectException(LegacyConfigException::class);
+            PackageRoutes::api('old', fn () => null);
+        } finally {
+            $console->setValue($this->app, true);
+        }
+    }
+
+    public function test_missing_prefix_throws_in_route_cache(): void
+    {
+        config(['old.routes' => ['api' => ['prefix' => 'api/old']]]);
+        $saved = $_SERVER['argv'] ?? null;
+        $_SERVER['argv'] = ['artisan', 'route:cache'];
+
+        try {
+            $this->expectException(LegacyConfigException::class);
+            PackageRoutes::api('old', fn () => null);
+        } finally {
+            $_SERVER['argv'] = $saved;
+        }
+    }
+
+    public function test_missing_prefix_only_warns_in_maintenance_commands_and_registers_nothing(): void
+    {
+        config(['old.routes' => ['api' => ['prefix' => 'api/old']]]);
+        Log::spy();
+        $saved = $_SERVER['argv'] ?? null;
+        $_SERVER['argv'] = ['artisan', 'package:discover'];
+
+        try {
+            PackageRoutes::api('old', fn () => Route::get('x', fn () => 'x'));
+            PackageRoutes::webhooks('old', fn () => Route::get('y', fn () => 'y'));
+        } finally {
+            $_SERVER['argv'] = $saved;
+        }
+
+        Log::shouldHaveReceived('warning')->twice();
+        $routes = $this->routes();
+        $this->assertArrayNotHasKey('x', $routes);
+        $this->assertArrayNotHasKey('y', $routes);
     }
 }

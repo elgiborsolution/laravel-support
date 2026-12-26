@@ -3,6 +3,7 @@
 namespace ElgiborSolution\Support\Http;
 
 use Closure;
+use ElgiborSolution\Support\Config\LegacyConfig;
 use ElgiborSolution\Support\Exceptions\LegacyConfigException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
@@ -95,8 +96,11 @@ final class PackageRoutes
         }
 
         // A published pre-standard config replaces the whole `routes` array (mergeConfigFrom is shallow).
+        // Same semantics as LegacyConfig: HTTP throws; console warns and registers no routes, so artisan still works.
         if (! is_array($config) || ! array_key_exists('prefix', $config)) {
-            throw new LegacyConfigException("config('{$package}.routes.prefix') is missing. Republish or update config/{$package}.php (see the package's UPGRADE.md).");
+            LegacyConfig::raise(new LegacyConfigException("config('{$package}.routes.prefix') is missing. Republish or update config/{$package}.php (see the package's UPGRADE.md)."));
+
+            return null;
         }
 
         $config['enabled'] = true;

@@ -17,9 +17,13 @@
         "illuminate/validation": "^12.0|^13.0"
     },
     "require-dev": {
+        "dedoc/scramble": "0.13.55",
         "larastan/larastan": "^3.0",
         "orchestra/testbench": "^10.0|^11.0",
         "phpunit/phpunit": "^11.0|^12.0"
+    },
+    "conflict": {
+        "dedoc/scramble": "<0.13"
     },
     "autoload": {
         "psr-4": {
@@ -38,6 +42,9 @@
         "bin/esol-lint"
     ],
     "extra": {
+        "branch-alias": {
+            "dev-main": "1.x-dev"
+        },
         "laravel": {
             "providers": [
                 "ElgiborSolution\\Support\\SupportServiceProvider"
