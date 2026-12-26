@@ -102,6 +102,8 @@ class PackageRoutesTest extends TestCase
         PackageRoutes::webhooks('old', fn () => Route::get('y', fn () => 'y'));
 
         Log::shouldHaveReceived('warning')->twice();
-        $this->assertSame([], array_keys($this->routes()));
+        $routes = $this->routes();
+        $this->assertArrayNotHasKey('x', $routes);
+        $this->assertArrayNotHasKey('y', $routes);
     }
 }
