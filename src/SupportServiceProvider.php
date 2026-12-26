@@ -33,7 +33,7 @@ class SupportServiceProvider extends ServiceProvider
             $handler->renderable(fn (Throwable $e, Request $request) => $this->app->make(ApiExceptionRenderer::class)->render($e, $request));
         }
 
-        // OpenAPI: exact envelope schemas for ApiResponse::paginated()/error() when dedoc/scramble is installed (packages' `composer openapi`).
+        // OpenAPI: exact envelope schemas for every ApiResponse call when dedoc/scramble is installed (packages' `composer openapi`).
         if (class_exists(\Dedoc\Scramble\Scramble::class)) {
             \Dedoc\Scramble\Scramble::registerExtension(Scramble\ApiResponseExtension::class);
         }

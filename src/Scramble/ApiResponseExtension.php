@@ -24,11 +24,13 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\ResourceCollection;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Teaches dedoc/scramble the exact envelope of ApiResponse::paginated() (`data` = list of the paginated item
- * type, `meta` = page info of that paginator kind) and ApiResponse::error() (`code` only when one is passed).
- * success()/created() are inferred from their source.
+ * Teaches dedoc/scramble the exact envelope of every ApiResponse call: success()/created() (`data` = type of the
+ * argument), paginated() (`data` = list of the paginated item type, `meta` = page info of that paginator kind) and
+ * error() (`code` only when one is passed). Needed because Scramble never analyzes the source of vendor classes
+ * (it would only see the `JsonResponse` return type).
  * Registered by SupportServiceProvider only when Scramble is installed; inert at runtime.
  *
  * @internal
@@ -43,10 +45,42 @@ final class ApiResponseExtension implements StaticMethodReturnTypeExtension
     public function getStaticMethodReturnType(StaticMethodCallEvent $event): ?Type
     {
         return match ($event->getName()) {
+            'success' => $this->success($event, $event->getArg('status', 2, new LiteralIntegerType(200))),
+            'created' => $this->success($event, new LiteralIntegerType(201)),
             'paginated' => $this->paginated($event),
             'error' => $this->error($event),
             default => null,
         };
+    }
+
+    private function success(StaticMethodCallEvent $event, Type $status): ?Type
+    {
+        if (! $status instanceof LiteralIntegerType) {
+            return null;
+        }
+
+        return $this->response($status, [
+            new ArrayItemType_('status', $status),
+            new ArrayItemType_('message', $this->message($event->getArg('message', 1, new NullType), $status->value)),
+            new ArrayItemType_('data', $event->getArg('data', 0, new NullType)),
+            new ArrayItemType_('errors', new NullType),
+        ]);
+    }
+
+    /** The message argument, or the HTTP reason phrase ApiResponse uses when it is omitted/null. */
+    private function message(Type $message, int $status): Type
+    {
+        return match (true) {
+            $message instanceof NullType => new LiteralStringType(Response::$statusTexts[$status] ?? 'Unknown status'),
+            $message instanceof LiteralStringType => $message,
+            default => new StringType,
+        };
+    }
+
+    /** @param  list<ArrayItemType_>  $items */
+    private function response(LiteralIntegerType $status, array $items): Generic
+    {
+        return new Generic(JsonResponse::class, [new KeyedArrayType($items), $status, new KeyedArrayType([])]);
     }
 
     private function error(StaticMethodCallEvent $event): ?Type
@@ -58,7 +92,7 @@ final class ApiResponseExtension implements StaticMethodReturnTypeExtension
 
         $items = [
             new ArrayItemType_('status', $status),
-            new ArrayItemType_('message', $event->getArg('message', 0, new StringType)),
+            new ArrayItemType_('message', $this->message($event->getArg('message', 0, new StringType), $status->value)),
             new ArrayItemType_('data', new NullType),
             new ArrayItemType_('errors', $event->getArg('errors', 2, new NullType)),
         ];
@@ -67,7 +101,7 @@ final class ApiResponseExtension implements StaticMethodReturnTypeExtension
             $items[] = new ArrayItemType_('code', $code);
         }
 
-        return new Generic(JsonResponse::class, [new KeyedArrayType($items), $status, new KeyedArrayType([])]);
+        return $this->response($status, $items);
     }
 
     private function paginated(StaticMethodCallEvent $event): ?Type
@@ -90,18 +124,12 @@ final class ApiResponseExtension implements StaticMethodReturnTypeExtension
             return null;
         }
 
-        $message = $event->getArg('message', 1, new LiteralStringType('OK'));
-
-        return new Generic(JsonResponse::class, [
-            new KeyedArrayType([
-                new ArrayItemType_('status', new LiteralIntegerType(200)),
-                new ArrayItemType_('message', $message instanceof NullType ? new LiteralStringType('OK') : $message),
-                new ArrayItemType_('data', new ArrayType($items)),
-                new ArrayItemType_('errors', new NullType),
-                new ArrayItemType_('meta', $meta),
-            ]),
-            new LiteralIntegerType(200),
-            new KeyedArrayType([]),
+        return $this->response($status = new LiteralIntegerType(200), [
+            new ArrayItemType_('status', $status),
+            new ArrayItemType_('message', $this->message($event->getArg('message', 1, new NullType), 200)),
+            new ArrayItemType_('data', new ArrayType($items)),
+            new ArrayItemType_('errors', new NullType),
+            new ArrayItemType_('meta', $meta),
         ]);
     }
 

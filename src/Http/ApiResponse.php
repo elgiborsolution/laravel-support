@@ -30,13 +30,7 @@ final class ApiResponse
     /** @param  array<string, string|string[]>  $headers */
     public static function success(mixed $data = null, ?string $message = null, int $status = 200, array $headers = []): JsonResponse
     {
-        // Literal arrays (no merging) so OpenAPI generators (dedoc/scramble) infer the envelope per call site.
-        return new JsonResponse([
-            'status' => $status,
-            'message' => $message ?? self::reason($status),
-            'data' => $data,
-            'errors' => null,
-        ], $status, $headers);
+        return self::make($status, $message, $data, null, [], $headers);
     }
 
     /** @param  array<string, string|string[]>  $headers */
@@ -78,14 +72,7 @@ final class ApiResponse
             default => throw new InvalidArgumentException('ApiResponse::paginated() expects a paginator or a resource collection over one.'),
         };
 
-        // Documented by Scramble\ApiResponseExtension (item type + meta per paginator kind).
-        return new JsonResponse([
-            'status' => 200,
-            'message' => $message ?? self::reason(200),
-            'data' => $items ?? array_values($page->items()),
-            'errors' => null,
-            'meta' => $meta,
-        ], 200);
+        return self::make(200, $message, $items ?? array_values($page->items()), null, ['meta' => $meta]);
     }
 
     /**
@@ -95,21 +82,20 @@ final class ApiResponse
      */
     public static function error(string $message, int $status, mixed $errors = null, ?string $code = null, array $headers = []): JsonResponse
     {
-        $body = [
-            'status' => $status,
-            'message' => $message,
-            'data' => null,
-            'errors' => $errors,
-        ];
-        if ($code !== null) {
-            $body['code'] = $code;
-        }
-
-        return new JsonResponse($body, $status, $headers);
+        return self::make($status, $message, null, $errors, $code === null ? [] : ['code' => $code], $headers);
     }
 
-    private static function reason(int $status): string
+    /**
+     * @param  array<string, mixed>  $extra
+     * @param  array<string, string|string[]>  $headers
+     */
+    private static function make(int $status, ?string $message, mixed $data, mixed $errors, array $extra = [], array $headers = []): JsonResponse
     {
-        return Response::$statusTexts[$status] ?? 'Unknown status';
+        return new JsonResponse([
+            'status' => $status,
+            'message' => $message ?? (Response::$statusTexts[$status] ?? 'Unknown status'),
+            'data' => $data,
+            'errors' => $errors,
+        ] + $extra, $status, $headers);
     }
 }

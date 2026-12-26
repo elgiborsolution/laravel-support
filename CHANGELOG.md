@@ -16,9 +16,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `Console\InstallsPackage` trait for `<pkg>:install` commands.
 - `Config\LegacyConfig::assertAbsent()` / `env()` + `LegacyConfigException` (throws on HTTP and queue, warns in console).
 - `bin/esol-lint` (`readme`, `money`) for package CI.
-- OpenAPI (pilot laravel-approval-flow 2.0): `Scramble\ApiResponseExtension` documents `ApiResponse::paginated()`
-  (item type + `meta`) and `error()` (`code` only when passed) when dedoc/scramble is installed; `success()`/`created()`
-  build literal arrays so Scramble infers them. Dev dependency `dedoc/scramble` 0.13.55 (pinned).
+- OpenAPI (pilot laravel-approval-flow 2.0): `Scramble\ApiResponseExtension` types every `ApiResponse` call for
+  dedoc/scramble (which never analyzes vendor source): `success()`/`created()` (`data` = argument type),
+  `paginated()` (item type + `meta`) and `error()` (`code` only when passed). Registered only when Scramble is
+  installed; inert at runtime. Dev dependency `dedoc/scramble` 0.13.55 (pinned).
 - composer `branch-alias` `dev-main` → `1.x-dev`, so packages can require `^1.0@dev` before the tag.
 
 ### Fixed (found by the pilot)

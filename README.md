@@ -65,11 +65,12 @@ return ApiResponse::error('Period is locked.', 409, null, 'ACCOUNTING_PERIOD_LOC
 `meta: {current_page, per_page, has_more}`, cursor pages `meta: {per_page, next_cursor, prev_cursor}`.
 
 OpenAPI: with dedoc/scramble installed (packages' `composer openapi`), the
-`ApiResponse::enabled() ? ApiResponse::x(...) : response()->json(...)` pattern documents both shapes (`anyOf`):
-`success()`/`created()` are inferred from their source per call site, and the provider registers
-`Scramble\ApiResponseExtension` for `paginated()` (item type of the paginator + `meta` of its kind) and `error()`
-(`code` only when passed). Boot `SupportServiceProvider` in the package's `tools/openapi.php` (`providers` knob).
-Keep the call inline in the controller (a helper that hides the `ApiResponse` call needs its own return type).
+`ApiResponse::enabled() ? ApiResponse::x(...) : response()->json(...)` pattern documents both shapes (`anyOf`).
+Scramble never reads the source of vendor classes, so the provider registers `Scramble\ApiResponseExtension`, which
+types every call: `success()`/`created()` (`data` = the argument's type, `message` = the argument or the reason
+phrase), `paginated()` (item type of the paginator + `meta` of its kind) and `error()` (`code` only when passed).
+Boot `SupportServiceProvider` in the package's `tools/openapi.php` (`providers` knob). Keep the call inline in the
+controller (a helper that hides the `ApiResponse` call needs its own return type).
 
 ### Route groups
 
