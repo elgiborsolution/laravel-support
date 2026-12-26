@@ -1,0 +1,73 @@
+<?php
+
+namespace ElgiborSolution\Support\Tests;
+
+use ElgiborSolution\Support\Exceptions\LegacyConfigException;
+use ElgiborSolution\Support\Http\PackageRoutes;
+use Illuminate\Support\Facades\Route;
+
+class PackageRoutesTest extends TestCase
+{
+    private function routes(): array
+    {
+        Route::getRoutes()->refreshNameLookups();
+
+        return collect(Route::getRoutes()->getRoutes())->keyBy(fn ($r) => $r->uri())->all();
+    }
+
+    public function test_api_and_webhook_groups_follow_the_standard_config(): void
+    {
+        config(['pay.routes' => [
+            'enabled' => true,
+            'prefix' => '/api/pay/',
+            'middleware' => ['api', 'auth:api'],
+            'webhook_middleware' => ['api'],
+        ]]);
+
+        PackageRoutes::api('pay', fn () => Route::get('bills', fn () => 'ok'));
+        PackageRoutes::webhooks('pay', fn () => Route::post('callback', fn () => 'ok'));
+
+        $routes = $this->routes();
+        $this->assertSame(['api', 'auth:api'], $routes['api/pay/bills']->gatherMiddleware());
+        $this->assertSame('pay', $routes['api/pay/bills']->getAction(PackageRoutes::ACTION));
+        $this->assertSame(['api'], $routes['api/pay/callback']->gatherMiddleware());
+        $this->assertNull($routes['api/pay/callback']->getAction(PackageRoutes::ACTION), 'webhooks keep provider formats');
+    }
+
+    public function test_defaults_are_secure_and_attributes_override(): void
+    {
+        config(['flow.routes' => ['prefix' => 'api/approval', 'admin_prefix' => 'api/approval-admin']]);
+
+        PackageRoutes::api('flow', fn () => Route::get('pending', fn () => 'ok'));
+        PackageRoutes::api('flow', fn () => Route::get('settings', fn () => 'ok'), [
+            'prefix' => config('flow.routes.admin_prefix'),
+            'middleware' => ['api', 'auth:api', 'can:Approval.Settings.View'],
+        ]);
+        PackageRoutes::webhooks('flow', fn () => Route::post('hook', fn () => 'ok'));
+
+        $routes = $this->routes();
+        $this->assertSame(['api', 'auth:api'], $routes['api/approval/pending']->gatherMiddleware());
+        $this->assertSame(['api', 'auth:api', 'can:Approval.Settings.View'], $routes['api/approval-admin/settings']->gatherMiddleware());
+        $this->assertSame('flow', $routes['api/approval-admin/settings']->getAction(PackageRoutes::ACTION));
+        $this->assertSame(['api'], $routes['api/approval/hook']->gatherMiddleware());
+    }
+
+    public function test_disabled_registers_nothing(): void
+    {
+        config(['off.routes' => ['enabled' => false, 'prefix' => 'off']]);
+        $before = count(Route::getRoutes()->getRoutes());
+
+        PackageRoutes::api('off', fn () => Route::get('a', fn () => 'ok'));
+        PackageRoutes::webhooks('off', fn () => Route::post('b', fn () => 'ok'));
+
+        $this->assertCount($before, Route::getRoutes()->getRoutes());
+    }
+
+    public function test_missing_prefix_fails_loudly(): void
+    {
+        config(['old.routes' => ['api' => ['prefix' => 'api/old']]]);
+
+        $this->expectException(LegacyConfigException::class);
+        PackageRoutes::api('old', fn () => null);
+    }
+}

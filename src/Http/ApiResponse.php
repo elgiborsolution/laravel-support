@@ -1,0 +1,89 @@
+<?php
+
+namespace ElgiborSolution\Support\Http;
+
+use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Contracts\Pagination\Paginator;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Resources\Json\ResourceCollection;
+use InvalidArgumentException;
+use Symfony\Component\HttpFoundation\Response;
+
+/**
+ * The ecosystem JSON envelope: {status, message, data, errors}, plus `meta` on pages
+ * and `code` on domain errors. `status` repeats the HTTP status; `message` is never null.
+ */
+final class ApiResponse
+{
+    /** @param  array<string, string|string[]>  $headers */
+    public static function success(mixed $data = null, ?string $message = null, int $status = 200, array $headers = []): JsonResponse
+    {
+        return self::make($status, $message, $data, null, [], $headers);
+    }
+
+    public static function created(mixed $data = null, ?string $message = null): JsonResponse
+    {
+        return self::success($data, $message, 201);
+    }
+
+    /**
+     * One page of items; `data` is the item list, `meta` the page info.
+     *
+     * @param  LengthAwarePaginator<array-key, mixed>|Paginator<array-key, mixed>|CursorPaginator<array-key, mixed>|ResourceCollection  $page
+     */
+    public static function paginated(mixed $page, ?string $message = null): JsonResponse
+    {
+        $items = null;
+        if ($page instanceof ResourceCollection) {
+            $items = $page->collection->values()->all();
+            $page = $page->resource;
+        }
+
+        $meta = match (true) {
+            $page instanceof LengthAwarePaginator => [
+                'current_page' => $page->currentPage(),
+                'per_page' => $page->perPage(),
+                'total' => $page->total(),
+                'last_page' => $page->lastPage(),
+            ],
+            $page instanceof Paginator => [
+                'current_page' => $page->currentPage(),
+                'per_page' => $page->perPage(),
+                'has_more' => $page->hasMorePages(),
+            ],
+            $page instanceof CursorPaginator => [
+                'per_page' => $page->perPage(),
+                'next_cursor' => $page->nextCursor()?->encode(),
+                'prev_cursor' => $page->previousCursor()?->encode(),
+            ],
+            default => throw new InvalidArgumentException('ApiResponse::paginated() expects a paginator or a resource collection over one.'),
+        };
+
+        return self::make(200, $message, $items ?? array_values($page->items()), null, ['meta' => $meta]);
+    }
+
+    /**
+     * @param  mixed  $errors  validation map (field => messages) or null
+     * @param  string|null  $code  stable machine-readable error code (domain errors)
+     * @param  array<string, string|string[]>  $headers
+     */
+    public static function error(string $message, int $status, mixed $errors = null, ?string $code = null, array $headers = []): JsonResponse
+    {
+        return self::make($status, $message, null, $errors, $code === null ? [] : ['code' => $code], $headers);
+    }
+
+    /**
+     * @param  array<string, mixed>  $extra
+     * @param  array<string, string|string[]>  $headers
+     */
+    private static function make(int $status, ?string $message, mixed $data, mixed $errors, array $extra = [], array $headers = []): JsonResponse
+    {
+        return new JsonResponse([
+            'status' => $status,
+            'message' => $message ?? (Response::$statusTexts[$status] ?? 'Unknown status'),
+            'data' => $data,
+            'errors' => $errors,
+        ] + $extra, $status, $headers);
+    }
+}

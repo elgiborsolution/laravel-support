@@ -1,0 +1,13 @@
+# elgiborsolution/laravel-support
+
+> Shared contracts for the Elgibor Laravel packages: the JSON API envelope `{status, message, data, errors}` (`ApiResponse`), standard route groups from `config('<pkg>.routes')` with envelope errors scoped to package API routes (`PackageRoutes`, `ApiExceptionRenderer`), one tenant resolver (`TenantResolver`, config `elgibor.tenancy`), the `PaymentReceived` event contract for bank packages, install-command helpers (`InstallsPackage`), fail-loud removed-config checks (`LegacyConfig`) and CI lints (`esol-lint readme|money`). Namespace `ElgiborSolution\Support`.
+
+- No routes, migrations or permissions.
+- Tags have no prefix.
+
+## Docs
+
+- [README](https://github.com/elgiborsolution/laravel-support/blob/main/README.md): install, config, envelope JSON, route groups, tenancy rules, payment contract, lints
+- [AGENTS.md](https://github.com/elgiborsolution/laravel-support/blob/main/AGENTS.md): concise reference for developers and AI agents
+- [CHANGELOG](https://github.com/elgiborsolution/laravel-support/blob/main/CHANGELOG.md)
+- [Config](https://github.com/elgiborsolution/laravel-support/blob/main/config/elgibor.php)

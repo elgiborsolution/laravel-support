@@ -1,0 +1,59 @@
+{
+    "name": "elgiborsolution/laravel-support",
+    "description": "Shared contracts for Elgibor Laravel packages: JSON API envelope, package-scoped exception rendering, standard route groups, tenant resolver, payment event contract, install-command helpers and CI lints.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "keywords": ["laravel", "elgibor", "api-response", "tenancy"],
+    "require": {
+        "php": "^8.3",
+        "illuminate/auth": "^12.0|^13.0",
+        "illuminate/console": "^12.0|^13.0",
+        "illuminate/contracts": "^12.0|^13.0",
+        "illuminate/database": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/pagination": "^12.0|^13.0",
+        "illuminate/routing": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0",
+        "illuminate/validation": "^12.0|^13.0"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3.0",
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.0|^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "ElgiborSolution\\Support\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "ElgiborSolution\\Support\\Tests\\": "tests/"
+        },
+        "files": [
+            "tests/Fakes/tenancy.php"
+        ]
+    },
+    "bin": [
+        "bin/esol-lint"
+    ],
+    "extra": {
+        "laravel": {
+            "providers": [
+                "ElgiborSolution\\Support\\SupportServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "analyse": "phpstan analyse --memory-limit=1G",
+        "lint": [
+            "@php bin/esol-lint readme README.md"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
