@@ -126,13 +126,14 @@ class InstallAndLegacyConfigTest extends TestCase
     /** @return array<string, array{0: string}> */
     public static function maintenanceCommands(): array
     {
-        return ['vendor:publish' => ['vendor:publish'], 'package:discover' => ['package:discover'], 'install' => ['demo:install'], 'bare artisan' => ['']];
+        return ['vendor:publish' => ['vendor:publish'], 'package:discover' => ['package:discover'], 'own declared install' => ['loki:install'], 'bare artisan' => ['']];
     }
 
     #[DataProvider('maintenanceCommands')]
     public function test_maintenance_commands_only_warn(string $command): void
     {
         config(['l3' => ['loki' => []]]);
+        LegacyConfig::installCommand('l3', 'loki:install');
         Log::spy();
 
         $this->withArgv($command, fn () => LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' => 'rename config/l3.php to config/loki.php']));
@@ -143,17 +144,29 @@ class InstallAndLegacyConfigTest extends TestCase
     public static function failingCommands(): array
     {
         // route:cache/optimize would cache a route table without the package routes; scheduled package commands and workers run stale config.
-        return ['route:cache' => ['route:cache'], 'optimize' => ['optimize'], 'config:cache' => ['config:cache'], 'scheduled package command' => ['demo:prune'], 'queue worker' => ['queue:work'], 'migrate' => ['migrate']];
+        return ['route:cache' => ['route:cache'], 'optimize' => ['optimize'], 'config:cache' => ['config:cache'], 'scheduled package command' => ['demo:prune'], 'queue worker' => ['queue:work'], 'migrate' => ['migrate'],
+            // only the package's OWN install command warns: a third-party or another package's install runs with this stale config
+            'third-party install' => ['passport:install'], 'other package install' => ['demo:install']];
     }
 
     #[DataProvider('failingCommands')]
     public function test_other_console_commands_throw(string $command): void
     {
         config(['l3' => ['loki' => []]]);
+        LegacyConfig::installCommand('l3', 'loki:install');
+        LegacyConfig::installCommand('demo', 'demo:install');
 
         $this->expectException(LegacyConfigException::class);
         $this->expectExceptionMessage('- config l3: rename config/l3.php to config/loki.php');
         $this->withArgv($command, fn () => LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' => 'rename config/l3.php to config/loki.php']));
+    }
+
+    public function test_undeclared_packages_get_no_install_exception(): void
+    {
+        config(['l3' => ['loki' => []]]);
+
+        $this->expectException(LegacyConfigException::class);
+        $this->withArgv('loki:install', fn () => LegacyConfig::assertAbsent('elgibor-solution/laravel-loki-logging', 'l3', ['' => 'rename config/l3.php to config/loki.php']));
     }
 
     private function withArgv(string $command, \Closure $callback): void

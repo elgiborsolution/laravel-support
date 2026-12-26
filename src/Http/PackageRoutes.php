@@ -98,7 +98,7 @@ final class PackageRoutes
         // A published pre-standard config replaces the whole `routes` array (mergeConfigFrom is shallow).
         // Same semantics as LegacyConfig: HTTP throws; console warns and registers no routes, so artisan still works.
         if (! is_array($config) || ! array_key_exists('prefix', $config)) {
-            LegacyConfig::raise(new LegacyConfigException("config('{$package}.routes.prefix') is missing. Republish or update config/{$package}.php (see the package's UPGRADE.md)."));
+            LegacyConfig::raise(new LegacyConfigException("config('{$package}.routes.prefix') is missing. Republish or update config/{$package}.php (see the package's UPGRADE.md)."), $package);
 
             return null;
         }

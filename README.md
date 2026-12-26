@@ -158,6 +158,9 @@ Migrations registered with `publishesMigrations()` get a new timestamp on every 
 // package config file: remember which removed env vars are set (survives config:cache, stores names only)
 'removed_env' => LegacyConfig::env(['ACCOUNTING_TENANCY_REQUIRE_GATE']),
 
+// service provider register(): your own install command, under the same config key(s) you check
+LegacyConfig::installCommand('accounting', 'accounting:install');
+
 // service provider boot()
 LegacyConfig::assertAbsent('elgibor-solution/laravel-accounting', 'accounting', [
     'routes.api_prefix' => 'use accounting.routes.prefix',
@@ -171,7 +174,11 @@ with an old default, differs from it). `LegacyConfigException` listing everythin
 everywhere (HTTP, queue workers, scheduled commands, `route:cache`/`optimize`/`config:cache`, `migrate`), so nothing runs
 or gets cached with a stale config. Only these maintenance commands warn instead (log + STDERR), so the app can be
 fixed: `package:discover`, `vendor:publish`, `config:clear`, `cache:clear`, `optimize:clear`, `route:clear`,
-`about`, `list`, `help` and every `<pkg>:install` (`LegacyConfig::MAINTENANCE_COMMANDS`).
+`about`, `list`, `help` (`LegacyConfig::MAINTENANCE_COMMANDS`), plus the install command a package declared with
+`LegacyConfig::installCommand($configKey, $command)`, and only for findings under that config key (the `routes`
+check of `PackageRoutes` uses the same key). Any other `*:install` (e.g. `passport:install`, another package's
+install) throws, because it would run with the stale config. A package that declares nothing gets no install
+exception; its users republish with `vendor:publish --force` instead.
 
 ## Permissions
 

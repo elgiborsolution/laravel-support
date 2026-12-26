@@ -2,6 +2,7 @@
 
 namespace ElgiborSolution\Support\Tests;
 
+use ElgiborSolution\Support\Config\LegacyConfig;
 use ElgiborSolution\Support\Exceptions\LegacyConfigException;
 use ElgiborSolution\Support\Http\PackageRoutes;
 use Illuminate\Support\Facades\Log;
@@ -125,5 +126,25 @@ class PackageRoutesTest extends TestCase
         $routes = $this->routes();
         $this->assertArrayNotHasKey('x', $routes);
         $this->assertArrayNotHasKey('y', $routes);
+    }
+
+    public function test_missing_prefix_warns_only_in_the_packages_own_install_command(): void
+    {
+        config(['old.routes' => ['api' => ['prefix' => 'api/old']]]);
+        LegacyConfig::installCommand('old', 'old:install');
+        Log::spy();
+        $saved = $_SERVER['argv'] ?? null;
+
+        try {
+            $_SERVER['argv'] = ['artisan', 'old:install'];
+            PackageRoutes::api('old', fn () => Route::get('x', fn () => 'x'));
+            Log::shouldHaveReceived('warning')->once();
+
+            $_SERVER['argv'] = ['artisan', 'passport:install'];
+            $this->expectException(LegacyConfigException::class);
+            PackageRoutes::api('old', fn () => null);
+        } finally {
+            $_SERVER['argv'] = $saved;
+        }
     }
 }

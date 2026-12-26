@@ -11,6 +11,7 @@ abstract class TestCase extends Orchestra
     protected function tearDown(): void
     {
         FakeTenancy::initialize(null);
+        (new \ReflectionProperty(\ElgiborSolution\Support\Config\LegacyConfig::class, 'installCommands'))->setValue(null, []);
         parent::tearDown();
     }
 
