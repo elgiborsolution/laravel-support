@@ -10,6 +10,8 @@ and reports payments the same way:
 - `TenantResolver`: one contract and one config block for "which tenant does this request act in".
 - `PaymentReceived` + `Amount`: one event contract for bank packages (BNI, BRI), so apps write journals one way.
 - `InstallsPackage`: helpers for each package's `<pkg>:install` command.
+- `Sequence`: gapless document numbers (`INV/{YEAR}/{MONTH}/{SEQ:4}` -> `INV/2026/12/0001`), per tenant, one atomic
+  statement per number.
 - `LegacyConfig`: a package major fails loudly (with instructions) when the app still has removed config keys or env vars.
 - `esol-lint`: CI checks for README headings and float use in money paths.
 
@@ -18,11 +20,14 @@ and reports payments the same way:
 ```bash
 composer require elgibor-solution/laravel-support
 php artisan vendor:publish --tag=elgibor-config   # optional: config/elgibor.php (envelope, tenancy)
+php artisan migrate                               # creates elgibor_sequences (used by Sequence)
 ```
 
 Packages require it themselves; apps only publish the config when they change tenancy rules. To switch every
 Elgibor package to the envelope set `ELGIBOR_RESPONSE_ENVELOPE=true`.
-The service provider is auto-discovered. No migrations, no routes. PHP ^8.3, Laravel 12 or 13.
+The service provider is auto-discovered. No routes. PHP ^8.3, Laravel 12 or 13.
+The provider loads one migration, `elgibor_sequences` (for `Sequence`). To own it instead, publish it with
+`php artisan vendor:publish --tag=elgibor-migrations` and set `elgibor.numbering.migrations` to `false`.
 
 ## Configuration
 
@@ -37,6 +42,7 @@ The service provider is auto-discovered. No migrations, no routes. PHP ^8.3, Lar
 | `tenancy.route_parameter` | `tenantId` | Route parameter naming a tenant (package routes only); `null` disables. |
 | `tenancy.gate` | `elgibor.tenant-access` | When this Gate is defined it decides access to a named tenant (`fn ($user, string $tenantId)`). |
 | `tenancy.stancl` | `true` | Use the initialized stancl/tenancy tenant. |
+| `numbering.migrations` | `true` | The provider loads the `elgibor_sequences` migration; `false` when the app publishes it. |
 
 ### Response envelope
 
@@ -123,6 +129,45 @@ tenant (the request's user; never the auth guard's user, which a long-running wo
 jobs, listeners, schedules and commands name their tenant with `runAs()`). Without a user a named tenant must equal `elgibor.trusted_tenant`, which only the app's own service-auth
 middleware may set (`$request->attributes->set(DefaultTenantResolver::TRUSTED_ATTRIBUTE, $tenant)`); else 403.
 A route-model-bound `{tenantId}` works when the model has `getTenantKey()` (or is an Eloquent model); other objects 403.
+
+### Document numbering
+
+```php
+use ElgiborSolution\Support\Numbering\Sequence;
+
+DB::transaction(function () use ($invoice) {
+    $invoice->number = Sequence::next('INV/{YEAR}/{MONTH}/{SEQ:4}', date: $invoice->date); // INV/2026/12/0001
+    $invoice->save();
+});
+
+Sequence::next('PO/{BRANCH}/{YY}{MONTH}-{SEQ}', tokens: ['BRANCH' => $branch->code], tenant: $tenantKey);
+Sequence::nextWithGaps('TICKET-{SEQ:6}');            // own short transaction; gaps allowed
+Sequence::peek('INV/{YEAR}/{MONTH}/{SEQ:4}');         // preview, takes nothing
+Sequence::seed('INV/{YEAR}/{MONTH}/{SEQ:4}', 1234, date: $date); // continue after numbers issued before (never lowers)
+```
+
+Signature: `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string`
+(same for `nextWithGaps()` and `peek()`; `seed(string $format, int $lastValue, ...)`). Also bound in the container as
+`Numbering\SequenceGenerator` (singleton).
+
+- Tokens: `{YEAR}` `{YY}` `{MONTH}` `{DAY}` (from `$date`, default now), `{SEQ}` (4 digits) or `{SEQ:n}` (1-20), and
+  custom tokens from `$tokens` (`{BRANCH}`). Exactly one `{SEQ}`. Custom values must match `[A-Za-z0-9._-]{1,32}`;
+  an unknown or invalid token throws `InvalidArgumentException`.
+- Counter key = the format with every token filled in except `{SEQ}`, so a monthly format restarts every month and a
+  yearly one every year. The number grows past the padding (`9999` -> `10000`); it never wraps. Key <= 191 bytes.
+- Scope `(tenant, key)`. Tenant defaults to `TenantResolver::current()`, or `''` when there is none. Queued jobs pass
+  it or use `runAs()`.
+- Gapless: `next()` must run inside a transaction on the connection it uses, else
+  `Exceptions\SequenceOutsideTransactionException`. The counter row stays locked until commit, so a rollback
+  releases the number and concurrent callers for the same key wait (keep the transaction short). Different keys or
+  tenants never wait on each other. As with any locking write, a transaction that also locks other rows in a
+  different order can deadlock: run it with retries (`DB::transaction($callback, 3)`), as `nextWithGaps()` does.
+- Storage: table `elgibor_sequences` (`UNIQUE(tenant, key)`), one atomic upsert per number:
+  `INSERT ... ON CONFLICT (tenant, key) DO UPDATE ... RETURNING` on PostgreSQL and SQLite 3.35+;
+  `INSERT ... ON DUPLICATE KEY UPDATE last_value = LAST_INSERT_ID(last_value + 1)` on MySQL/MariaDB (plus
+  `SELECT LAST_INSERT_ID()` after an update). No `SELECT ... FOR UPDATE`. Other drivers throw `LogicException`.
+- laravel-accounting keeps its own `acc_journal_sequences` (already correct and lock-safe); moving its counters
+  would add risk for no gain.
 
 ### Install commands
 
@@ -227,6 +272,9 @@ class WritePaymentJournal implements ShouldQueue
 
 ## Testing
 
+`Sequence::fake()` (testing env only) swaps in `Testing\SequenceFake`: an in-memory counter with the same formats
+and validation, no table and no transaction needed; `issued()` and `assertIssued('INV/2026/12/0001')`.
+
 ```bash
 composer install
 composer test      # PHPUnit + Orchestra Testbench
@@ -243,9 +291,28 @@ vendor/bin/esol-lint money src/Services    # no (float), floatval, round/floor/c
 
 Mark an intentional line with `// money-lint: ignore <reason>`.
 
+Real databases (CI job "Full suite + concurrency"): `SUPPORT_TEST_DATABASE=support_test_x SUPPORT_TEST_DRIVER=mysql|pgsql`
+(+ `SUPPORT_TEST_HOST`, `_PORT`, `_USER`, `_PASSWORD`) runs the whole suite there, including the race test
+(8 PHP processes take 500 numbers; no duplicates, no gaps, rolled-back numbers are reissued).
+
+## Performance
+
+`vendor/bin/phpunit --group performance` (excluded from `composer test`). `Sequence::next()` sends one statement
+per number (MySQL: two after the first). Numbers per second, measured 2026-12-27 on a 2 vCPU Xeon Gold 6138 VM,
+PHP 8.4, MySQL 8.4 and PostgreSQL 16 in local rootless containers (each round trip crosses the container network):
+
+| Driver | One transaction per number | Statement only (one transaction) | Contended: 8 processes, one key |
+|---|---|---|---|
+| PostgreSQL 16 | 1,143 | 1,576 | 1,063 |
+| MySQL 8.4 | 513 | 917 | 741 |
+| SQLite (memory) | 6,810 | 10,737 | n/a |
+
+Contended throughput is bounded by the commit rate on the one locked row; distinct keys or tenants scale independently.
+
 ## Upgrading
 
-First release (1.0.0). 1.x stays strictly compatible: public signatures, config keys and the envelope shape
+1.2.0 adds the `elgibor_sequences` migration, loaded by the provider: run `php artisan migrate` (see UPGRADE.md).
+1.x stays strictly compatible: public signatures, config keys and the envelope shape
 (pinned by tests) only change in a major, listed in UPGRADE.md. Classes marked `@internal` (`ApiExceptionRenderer`,
 `Lint`) are not part of that promise.
 

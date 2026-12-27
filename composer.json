@@ -1,9 +1,9 @@
 {
     "name": "elgibor-solution/laravel-support",
-    "description": "Shared contracts for Elgibor Laravel packages: JSON API envelope, package-scoped exception rendering, standard route groups, tenant resolver, payment event contract, install-command helpers and CI lints.",
+    "description": "Shared contracts for Elgibor Laravel packages: JSON API envelope, package-scoped exception rendering, standard route groups, tenant resolver, payment event contract, gapless document numbering, install-command helpers and CI lints.",
     "type": "library",
     "license": "Apache-2.0",
-    "keywords": ["laravel", "elgibor", "api-response", "tenancy"],
+    "keywords": ["laravel", "elgibor", "api-response", "tenancy", "numbering"],
     "require": {
         "php": "^8.3",
         "illuminate/auth": "^12.0|^13.0",

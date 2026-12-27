@@ -1,5 +1,7 @@
-# Contracts every package depends on: tenancy (access control), payments (money), exception rendering.
+# Contracts every package depends on: tenancy (access control), payments (money), exception rendering, document numbers.
 * @elgibor-solution
 /src/Tenancy/ @elgibor-solution
 /src/Payments/ @elgibor-solution
 /src/Exceptions/ @elgibor-solution
+/src/Numbering/ @elgibor-solution
+/database/ @elgibor-solution

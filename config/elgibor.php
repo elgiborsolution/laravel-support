@@ -58,4 +58,17 @@ return [
         'stancl' => true,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Numbering (ElgiborSolution\Support\Numbering\Sequence)
+    |--------------------------------------------------------------------------
+    |
+    | The provider loads the `elgibor_sequences` migration. Set false when the
+    | app publishes it (vendor:publish --tag=elgibor-migrations) or runs it elsewhere.
+    |
+    */
+    'numbering' => [
+        'migrations' => true,
+    ],
+
 ];

@@ -11,9 +11,10 @@ composer require elgibor-solution/laravel-support
 php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 ```
 
-- Provider `ElgiborSolution\Support\SupportServiceProvider` is auto-discovered. No migrations or routes. Optional
+- Provider `ElgiborSolution\Support\SupportServiceProvider` is auto-discovered. No routes. One migration,
+  `elgibor_sequences`, loaded unless `elgibor.numbering.migrations` is false (publish tag `elgibor-migrations`). Optional
   env: `ELGIBOR_RESPONSE_ENVELOPE` (default false), `ELGIBOR_TENANT_USER_ATTRIBUTE`.
-- Publish tag: `elgibor-config`.
+- Publish tags: `elgibor-config`, `elgibor-migrations`.
 - Every Elgibor package requires it; apps rarely use it directly except to change tenancy rules or listen to
   `PaymentReceived`.
 
@@ -33,6 +34,7 @@ php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 | `Console\InstallsPackage` | Trait for `<pkg>:install {--force}`: `publishTags(array $tags)`, `publishedMigrationExists(string $suffix)`, `permissionsHint(string $configKey)`, `nextSteps(array $steps)` |
 | `Config\LegacyConfig` | `env(array $names): array` (call in config files), `assertAbsent(string $package, string $configKey, array $removed, array $removedEnv = [])` → `Exceptions\LegacyConfigException` everywhere except a warning in `MAINTENANCE_COMMANDS` and the install command declared for that config key; `installCommand(string $configKey, string $command)` (call in `register()`); `raise(LegacyConfigException, ?string $configKey = null)` (`@internal`, same semantics, used by `PackageRoutes`) |
 | `Scramble\ApiResponseExtension` (`@internal`) | dedoc/scramble return-type extension for every `ApiResponse` call (`success`, `created`, `paginated`, `error`); registered by the provider only when Scramble is installed (inert at runtime) |
+| `Numbering\Sequence` (facade of `Numbering\SequenceGenerator`, singleton) | `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string` (inside a transaction on that connection, else `Exceptions\SequenceOutsideTransactionException`), `nextWithGaps(...)` (own transaction, 3 attempts), `peek(...)` (no increment), `seed(string $format, int $lastValue, ...)` (only raises); `fake(): Testing\SequenceFake` |
 | `Lint\Lint` (`@internal`) + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
 
 Routes: none.
@@ -47,6 +49,7 @@ Routes: none.
 - `tenancy.header` (`X-Tenant`) / `tenancy.route_parameter` (`tenantId`): where a request may name a tenant (package routes only); null disables.
 - `tenancy.gate`: `elgibor.tenant-access`; when defined it decides access to a named tenant.
 - `tenancy.stancl`: use the initialized stancl/tenancy tenant (true).
+- `numbering.migrations`: the provider loads the `elgibor_sequences` migration (true).
 
 ## Permissions
 
@@ -87,6 +90,13 @@ None fired. `Payments\PaymentReceived` is implemented by the paid events of lara
 - LegacyConfig: throws everywhere (HTTP, workers, route:cache, scheduled commands) except the maintenance commands and the package's own declared install command (never any `*:install`), which warn (command read from argv: providers boot before it resolves); env checks read `<key>.removed_env` (config:cache safe).
 - `current()` never reads the auth guard (stale user in long-running workers): background work must use `runAs()`.
 - Scramble does not analyze vendor source: any new `ApiResponse` method needs a case in `Scramble\ApiResponseExtension` (tests/ScrambleTest.php).
+- Sequence: one atomic upsert per number on `elgibor_sequences` `UNIQUE(tenant, key)` (MySQL: plus
+  `SELECT LAST_INSERT_ID()` after an update; the insert path returns 1 from the affected-row count because the
+  generated id overwrites `LAST_INSERT_ID(1)`), never `SELECT ... FOR UPDATE`; `next()` refuses to run outside a
+  transaction (gapless: the row lock is held until commit, a rollback releases the number); key = format with every
+  token but `{SEQ}` filled in, <= 191 bytes; custom token values `[A-Za-z0-9._-]{1,32}`; tenant <= 64, default
+  `TenantResolver::current() ?? ''`; the counter never wraps and `seed()` never lowers it. Race test:
+  tests/SequenceConcurrencyTest.php (real DB only).
 - Keep the package small: only what the shared contracts need. 1.x is strictly compatible; changing a public
   signature = major for every package.
 
@@ -96,5 +106,8 @@ None fired. `Payments\PaymentReceived` is implemented by the paid events of lara
   `tests/Fakes/tenancy.php` defines a fake stancl `tenancy()` helper; `tests/ScrambleTest.php` generates a spec with the
   pinned dev dependency `dedoc/scramble` 0.13.55), `composer analyse` (PHPStan level 5 + baseline),
   `php bin/esol-lint readme README.md`, `composer validate --strict`, `composer audit`.
-- CI (`.github/workflows/ci.yml`): PHP 8.3/8.4 × Laravel 12/13; analyse + README lint in the 8.4/13 cell.
+- CI (`.github/workflows/ci.yml`): PHP 8.3/8.4 × Laravel 12/13; analyse + README lint in the 8.4/13 cell; job
+  "Full suite + concurrency" runs everything on MySQL 8.4 and PostgreSQL 16 (`SUPPORT_TEST_DATABASE`,
+  `SUPPORT_TEST_DRIVER`, `_HOST`, `_PORT`, `_USER`, `_PASSWORD`) plus `phpunit --group performance` (benchmark,
+  excluded from `composer test`).
 - CHANGELOG.md (Keep a Changelog) entry per change; SemVer; tags without prefix (`1.0.0`). Breaking = major.

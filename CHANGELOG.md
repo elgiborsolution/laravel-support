@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [1.2.0] - 2026-12-27
+
+### Added
+
+- `Numbering\Sequence` (facade; `Numbering\SequenceGenerator` singleton): gapless document numbers per
+  `(tenant, key)`: `next()`, `nextWithGaps()`, `peek()`, `seed()`. Tokens `{YEAR}` `{YY}` `{MONTH}` `{DAY}`
+  `{SEQ}`/`{SEQ:n}` and validated custom tokens; the counter key restarts with the date tokens in the format.
+  One atomic upsert per number (`ON CONFLICT ... RETURNING` on PostgreSQL/SQLite, `ON DUPLICATE KEY UPDATE` +
+  `LAST_INSERT_ID()` on MySQL/MariaDB); `next()` outside a transaction throws
+  `Exceptions\SequenceOutsideTransactionException`.
+- Migration `elgibor_sequences` (`UNIQUE(tenant, key)`), loaded by the provider (config
+  `elgibor.numbering.migrations`, default true), publishable with tag `elgibor-migrations`.
+- `Testing\SequenceFake` (`Sequence::fake()`, testing env only).
+- CI job "Full suite + concurrency" on MySQL 8.4 and PostgreSQL 16 (8-process race test) and a `performance`
+  test group (numbers per second, README "Performance").
+
 ## [1.1.0] - 2026-12-26
 
 ### Added

@@ -39,3 +39,56 @@ jobs:
       - name: README headings
         if: matrix.checks
         run: php bin/esol-lint readme README.md
+
+  concurrency:
+    name: Full suite + concurrency (${{ matrix.driver }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - driver: mysql
+            port: '3306'
+          - driver: pgsql
+            port: '5432'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: support_test_ci
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -proot" --health-interval=5s --health-timeout=5s --health-retries=20
+          --tmpfs /var/lib/mysql
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: root
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: support_test_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U root" --health-interval=5s --health-timeout=5s --health-retries=20
+          --tmpfs /var/lib/postgresql/data
+    env:
+      SUPPORT_TEST_DATABASE: support_test_ci
+      SUPPORT_TEST_DRIVER: ${{ matrix.driver }}
+      SUPPORT_TEST_HOST: 127.0.0.1
+      SUPPORT_TEST_PORT: ${{ matrix.port }}
+      SUPPORT_TEST_USER: root
+      SUPPORT_TEST_PASSWORD: root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql, pdo_pgsql, bcmath, intl
+          coverage: none
+          tools: composer:v2
+      - run: composer update --prefer-dist --no-interaction --no-progress
+      # Full suite on a real database, including the multi-process race test
+      # (each worker is a separate PHP process with its own connection).
+      - run: composer test
+      - name: Benchmark (numbers per second, printed to the log)
+        run: vendor/bin/phpunit --group performance
