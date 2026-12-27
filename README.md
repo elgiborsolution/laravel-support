@@ -324,8 +324,8 @@ concurrency"); runs on shared runners vary by up to about 1.5x:
 
 | Driver | One transaction per number | Statement only (one transaction) | Contended: 8 processes, one key |
 |---|---|---|---|
-| PostgreSQL 16 | 1,835 | 2,766 | 2,790 |
-| MySQL 8.4 | 879 | 1,347 | 1,266 |
+| PostgreSQL 16 | 1,181 | 1,789 | 1,964 |
+| MySQL 8.4 | 1,045 | 1,831 | 1,646 |
 
 SQLite (in memory, local 2 vCPU Xeon Gold 6138 VM): 6,810 / 10,737 numbers per second.
 
