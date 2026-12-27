@@ -11,6 +11,7 @@ use ElgiborSolution\Support\Testing\SequenceFake;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Orchestra\Testbench\Attributes\DefineEnvironment;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /** Runs on sqlite by default and on MySQL / PostgreSQL with SUPPORT_TEST_DATABASE (CI concurrency job). */
@@ -88,8 +89,9 @@ class SequenceTest extends TestCase
 
     public function test_seed_only_raises_the_counter(): void
     {
-        Sequence::seed(self::FORMAT, 41, date: $this->date());
-        Sequence::seed(self::FORMAT, 7, date: $this->date()); // lowering would reissue numbers
+        $this->assertTrue(Sequence::seed(self::FORMAT, 41, date: $this->date()));
+        $this->assertFalse(Sequence::seed(self::FORMAT, 7, date: $this->date())); // lowering would reissue numbers
+        $this->assertFalse(Sequence::seed(self::FORMAT, 41, date: $this->date()));
 
         $this->assertSame('INV/2026/12/0042', $this->issue());
     }
@@ -111,6 +113,115 @@ class SequenceTest extends TestCase
         $this->assertSame(2, (int) DB::table('elgibor_sequences')->where('tenant', $uuid)->value('last_value'));
     }
 
+    public function test_seq_width_is_not_part_of_the_counter_key(): void
+    {
+        $this->assertSame('A/0001', $this->issue('A/{SEQ}'));
+        $this->assertSame('A/000002', $this->issue('A/{SEQ:6}'));
+        $this->assertSame('A/3', $this->issue('A/{SEQ:1}'));
+        $this->assertSame(['A/{SEQ}'], DB::table('elgibor_sequences')->pluck('key')->all());
+    }
+
+    public function test_keys_and_tenants_compare_exactly_case_and_trailing_spaces(): void
+    {
+        $this->assertSame('PO/ABC/0001', $this->issue('PO/{B}/{SEQ}', tokens: ['B' => 'ABC']));
+        $this->assertSame('PO/abc/0001', $this->issue('PO/{B}/{SEQ}', tokens: ['B' => 'abc']));
+        $this->assertSame('X/0001', $this->issue('X/{SEQ}'));
+        $this->assertSame('X/0001 ', $this->issue('X/{SEQ} '));
+        $this->assertSame('X/0001', $this->issue('X/{SEQ}', tenant: 'Acme'));
+        $this->assertSame('X/0001', $this->issue('X/{SEQ}', tenant: 'acme'));
+        $this->assertSame('X/0001', $this->issue('X/{SEQ}', tenant: 'acme '));
+        $this->assertSame(7, DB::table('elgibor_sequences')->count());
+    }
+
+    public function test_prepare_creates_the_row_once_and_next_starts_at_one(): void
+    {
+        $this->assertTrue(Sequence::prepare(self::FORMAT, date: $this->date()));
+        $this->assertFalse(Sequence::prepare(self::FORMAT, date: $this->date()));
+        $this->assertSame('INV/2026/12/0001', Sequence::peek(self::FORMAT, date: $this->date()));
+        $this->assertSame('INV/2026/12/0001', $this->issue());
+        $this->assertFalse(Sequence::prepare(self::FORMAT, date: $this->date()));
+        $this->assertSame('INV/2026/12/0002', $this->issue());
+    }
+
+    public function test_savepoint_rollback_inside_a_committed_transaction_releases_the_number(): void
+    {
+        DB::transaction(function () {
+            $this->assertSame('INV/2026/12/0001', Sequence::next(self::FORMAT, date: $this->date()));
+            try {
+                DB::transaction(function () {
+                    $this->assertSame('INV/2026/12/0002', Sequence::nextWithGaps(self::FORMAT, date: $this->date()));
+                    throw new \DomainException('inner fails');
+                });
+            } catch (\DomainException) {
+            }
+            $this->assertSame('INV/2026/12/0002', Sequence::next(self::FORMAT, date: $this->date()));
+        });
+
+        $this->assertSame('INV/2026/12/0003', $this->issue());
+    }
+
+    public function test_the_connection_argument_selects_counter_and_transaction(): void
+    {
+        // sqlite: a second, separate :memory: database; MySQL/PostgreSQL: a second connection to the same database.
+        $sqlite = DB::getDriverName() === 'sqlite';
+        config(['database.connections.second' => config('database.connections.'.config('database.default'))]);
+        if ($sqlite) {
+            $this->artisan('migrate', ['--database' => 'second'])->assertSuccessful();
+        }
+
+        DB::transaction(function () {
+            try {
+                Sequence::next(self::FORMAT, date: $this->date(), connection: 'second'); // the open transaction is on the default connection
+                $this->fail('expected SequenceOutsideTransactionException');
+            } catch (SequenceOutsideTransactionException) {
+            }
+        });
+        $this->assertSame('INV/2026/12/0001', DB::connection('second')->transaction(fn () => Sequence::next(self::FORMAT, date: $this->date(), connection: 'second')));
+        $this->assertSame($sqlite ? 'INV/2026/12/0001' : 'INV/2026/12/0002', $this->issue());
+        DB::purge('second');
+    }
+
+    public function test_an_implicit_commit_inside_a_transaction_is_detected(): void
+    {
+        if (! in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            $this->markTestSkipped('Implicit commits on DDL are MySQL/MariaDB behaviour.');
+        }
+        DB::beginTransaction();
+        try {
+            DB::statement('create table seq_ddl (id int)'); // commits the open transaction
+            $this->expectException(SequenceOutsideTransactionException::class);
+            Sequence::next(self::FORMAT, date: $this->date());
+        } finally {
+            DB::statement('drop table if exists seq_ddl');
+            try {
+                DB::rollBack();
+            } catch (\Throwable) {
+            }
+        }
+    }
+
+    #[DefineEnvironment('requireTenant')]
+    public function test_strict_tenant_mode_refuses_numbers_without_a_tenant(): void
+    {
+        $this->assertSame('INV/2026/12/0001', $this->issue(tenant: 't1'));
+        $this->assertSame('INV/2026/12/0002', $this->app->make(TenantResolver::class)->runAs('t1', fn () => $this->issue()));
+        $this->assertSame('INV/2026/12/0001', $this->issue(tenant: '')); // explicit central series is allowed
+
+        foreach ([fn () => $this->issue(), fn () => Sequence::peek(self::FORMAT), fn () => Sequence::seed(self::FORMAT, 5)] as $call) {
+            try {
+                $call();
+                $this->fail('expected LogicException');
+            } catch (\LogicException $e) {
+                $this->assertStringContainsString('require_tenant', $e->getMessage());
+            }
+        }
+    }
+
+    protected function requireTenant($app): void
+    {
+        $app['config']->set('elgibor.numbering.require_tenant', true);
+    }
+
     public function test_one_statement_per_number(): void
     {
         $this->issue(); // the row exists: the update path
@@ -122,7 +233,8 @@ class SequenceTest extends TestCase
         DB::rollBack();
 
         $mysql = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
-        $this->assertCount($mysql ? 3 : 2, $queries); // MySQL reads LAST_INSERT_ID() after an update
+        // MySQL: UPDATE + SELECT LAST_INSERT_ID(); a new key: UPDATE (0 rows) + INSERT.
+        $this->assertCount($mysql ? 4 : 2, $queries);
         $this->assertStringNotContainsStringIgnoringCase('for update', implode(' ', array_column($queries, 'query')));
     }
 
@@ -132,6 +244,7 @@ class SequenceTest extends TestCase
             'path in a token' => ['PO/{BRANCH}/{SEQ}', ['BRANCH' => '../x']],
             'space in a token' => ['PO/{BRANCH}/{SEQ}', ['BRANCH' => 'a b']],
             'empty token' => ['PO/{BRANCH}/{SEQ}', ['BRANCH' => '']],
+            'newline after a token' => ['PO/{BRANCH}/{SEQ}', ['BRANCH' => "JKT\n"]],
             'token over 32' => ['PO/{BRANCH}/{SEQ}', ['BRANCH' => str_repeat('a', 33)]],
             'missing token' => ['PO/{BRANCH}/{SEQ}', []],
             'no SEQ' => ['PO/{YEAR}', []],

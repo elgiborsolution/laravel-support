@@ -38,10 +38,13 @@ class SequenceConcurrencyTest extends TestCase
         $this->assertCount(500, array_unique($committed), 'duplicate numbers');
         $this->assertEqualsCanonicalizing($expected, $committed, 'gaps or numbers out of range');
         $this->assertEqualsCanonicalizing($expected, DB::table('seq_issued')->pluck('number')->all());
-        $this->assertSame(500, (int) DB::table('elgibor_sequences')->where('key', 'RACE/2026/{SEQ:4}')->value('last_value'));
+        $this->assertSame(500, (int) DB::table('elgibor_sequences')->where('key', 'RACE/2026/{SEQ}')->value('last_value'));
 
-        // Each rolled-back number was released and issued again by a committed transaction.
+        // 500 + R attempts each took a number, yet no number (rolled back or not) is above 500: every rolled-back
+        // number was released and reissued. Without the release the counter would end at 500 + R.
         $this->assertGreaterThanOrEqual(15, count($rolledBack));
-        $this->assertSame([], array_diff($rolledBack, $committed));
+        $all = array_map(fn ($n) => (int) substr($n, -4), array_merge($committed, $rolledBack));
+        $this->assertSame(500, max($all));
+        $this->assertCount(500 + count($rolledBack), $all);
     }
 }

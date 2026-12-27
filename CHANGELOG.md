@@ -7,13 +7,14 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Added
 
 - `Numbering\Sequence` (facade; `Numbering\SequenceGenerator` singleton): gapless document numbers per
-  `(tenant, key)`: `next()`, `nextWithGaps()`, `peek()`, `seed()`. Tokens `{YEAR}` `{YY}` `{MONTH}` `{DAY}`
-  `{SEQ}`/`{SEQ:n}` and validated custom tokens; the counter key restarts with the date tokens in the format.
-  One atomic upsert per number (`ON CONFLICT ... RETURNING` on PostgreSQL/SQLite, `ON DUPLICATE KEY UPDATE` +
-  `LAST_INSERT_ID()` on MySQL/MariaDB); `next()` outside a transaction throws
-  `Exceptions\SequenceOutsideTransactionException`.
-- Migration `elgibor_sequences` (`UNIQUE(tenant, key)`), loaded by the provider (config
-  `elgibor.numbering.migrations`, default true), publishable with tag `elgibor-migrations`.
+  `(tenant, key)`: `next()`, `nextWithGaps()`, `peek()`, `prepare()`, `seed()`. Tokens `{YEAR}` `{YY}` `{MONTH}`
+  `{DAY}` `{SEQ}`/`{SEQ:n}` (one counter whatever the width) and validated custom tokens; the counter key restarts
+  with the date tokens in the format. PostgreSQL/SQLite: one `ON CONFLICT ... RETURNING` upsert per number;
+  MySQL/MariaDB: `UPDATE ... LAST_INSERT_ID()` + `SELECT LAST_INSERT_ID()`, upsert for a new key. `next()` outside a
+  transaction throws `Exceptions\SequenceOutsideTransactionException`. Config `elgibor.numbering.require_tenant`
+  (default false) refuses numbers without a tenant.
+- Migration `elgibor_sequences` (primary key `(tenant, key)`, binary NO PAD collation on MySQL/MariaDB), loaded by
+  the provider (config `elgibor.numbering.migrations`, default true), publishable with tag `elgibor-migrations`.
 - `Testing\SequenceFake` (`Sequence::fake()`, testing env only).
 - CI job "Full suite + concurrency" on MySQL 8.4 and PostgreSQL 16 (8-process race test) and a `performance`
   test group (numbers per second, README "Performance").

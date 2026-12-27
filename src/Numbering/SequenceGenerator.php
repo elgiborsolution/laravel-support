@@ -22,7 +22,7 @@ class SequenceGenerator
 
     private const TOKEN = '/\{([A-Z][A-Z0-9_]*)(?::(\d+))?\}/';
 
-    private const VALUE = '/^[A-Za-z0-9._-]{1,32}$/';
+    private const VALUE = '/^[A-Za-z0-9._-]{1,32}\z/';
 
     public function __construct(protected ConnectionResolverInterface $db) {}
 
@@ -37,7 +37,8 @@ class SequenceGenerator
     public function next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string
     {
         $db = $this->connection($connection);
-        if ($db->transactionLevel() === 0) {
+        // The PDO check also catches an implicit commit (DDL) inside a Laravel transaction.
+        if (! $db->getPdo()->inTransaction()) {
             throw new SequenceOutsideTransactionException('Sequence::next() must run inside a transaction on connection ['.$db->getName().']; use nextWithGaps() to accept gaps.');
         }
 
@@ -45,8 +46,9 @@ class SequenceGenerator
     }
 
     /**
-     * The next number in its own short transaction (retried on deadlock). Numbers taken by callers whose
-     * later work fails are lost, so the series may have gaps.
+     * next() wrapped in DB::transaction (3 attempts on deadlock). Outside a transaction it commits at once, so a
+     * caller whose later work fails loses the number (gaps). Inside an open transaction it joins it as a savepoint
+     * and is exactly as gapless as next() in that outer transaction.
      *
      * @param  array<string, string|int>  $tokens
      */
@@ -63,34 +65,61 @@ class SequenceGenerator
     public function peek(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string
     {
         return $this->build($format, $tenant, $date, $tokens, fn (string $t, string $key) => 1 + (int) $this->connection($connection)
-            ->table(self::TABLE)->where('tenant', $t)->where('key', $key)->value('last_value'));
+            ->table(self::TABLE)->useWritePdo()->where('tenant', $t)->where('key', $key)->value('last_value'));
+    }
+
+    /**
+     * Create the counter row (value 0) if missing, so the first next() takes only a row lock (MySQL: no insert
+     * gap locks). Idempotent; call it outside a transaction, e.g. from the scheduler for next month's keys.
+     * Returns whether the row was created.
+     *
+     * @param  array<string, string|int>  $tokens
+     */
+    public function prepare(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): bool
+    {
+        $db = $this->connection($connection);
+        $created = false;
+        $this->build($format, $tenant, $date, $tokens, function (string $t, string $key) use ($db, &$created) {
+            $now = now();
+            $created = $db->table(self::TABLE)->insertOrIgnore(['tenant' => $t, 'key' => $key, 'last_value' => 0, 'created_at' => $now, 'updated_at' => $now]) > 0;
+
+            return 0;
+        });
+
+        return $created;
     }
 
     /**
      * Continue after numbers issued before (migration): the next number is $lastValue + 1. Never lowers a counter.
+     * Returns whether the counter changed.
      *
      * @param  array<string, string|int>  $tokens
      */
-    public function seed(string $format, int $lastValue, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): void
+    public function seed(string $format, int $lastValue, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): bool
     {
         if ($lastValue < 0) {
             throw new InvalidArgumentException('Sequence seed value must be >= 0.');
         }
         $db = $this->connection($connection);
-        $this->build($format, $tenant, $date, $tokens, function (string $t, string $key) use ($db, $lastValue) {
-            $db->transaction(function () use ($db, $t, $key, $lastValue) {
+        $changed = false;
+        $this->build($format, $tenant, $date, $tokens, function (string $t, string $key) use ($db, $lastValue, &$changed) {
+            $changed = $db->transaction(function () use ($db, $t, $key, $lastValue) {
                 $now = now();
-                $db->table(self::TABLE)->insertOrIgnore(['tenant' => $t, 'key' => $key, 'last_value' => $lastValue, 'created_at' => $now, 'updated_at' => $now]);
-                $db->table(self::TABLE)->where('tenant', $t)->where('key', $key)->where('last_value', '<', $lastValue)
-                    ->update(['last_value' => $lastValue, 'updated_at' => $now]);
+                $inserted = $db->table(self::TABLE)->insertOrIgnore(['tenant' => $t, 'key' => $key, 'last_value' => $lastValue, 'created_at' => $now, 'updated_at' => $now]);
+
+                return $inserted > 0 || $db->table(self::TABLE)->where('tenant', $t)->where('key', $key)->where('last_value', '<', $lastValue)
+                    ->update(['last_value' => $lastValue, 'updated_at' => $now]) > 0;
             });
 
             return $lastValue;
         });
+
+        return $changed;
     }
 
     /**
-     * One statement per number (MySQL: plus SELECT LAST_INSERT_ID() after an update). The first insert starts at 1.
+     * PostgreSQL/SQLite: one upsert per number. MySQL/MariaDB: UPDATE first (record lock only) + SELECT LAST_INSERT_ID();
+     * the upsert only for the first number of a key. The first number is 1.
      */
     protected function increment(Connection $db, string $tenant, string $key): int
     {
@@ -103,11 +132,14 @@ class SequenceGenerator
         switch ($db->getDriverName()) {
             case 'mysql':
             case 'mariadb':
+                $lastInsertId = fn () => (int) $db->selectOne('select last_insert_id() as v', [], false)->v;
+                if ($db->affectingStatement("update $table set $v = last_insert_id($v + 1), $u = ? where $t = ? and $k = ?", [$now, $tenant, $key]) === 1) {
+                    return $lastInsertId();
+                }
+                // No row yet: 1 = inserted (value 1); 2 = a concurrent caller inserted it first, so it was updated.
                 $rows = $db->affectingStatement("$insert on duplicate key update $v = last_insert_id($v + 1), $u = ?", [$tenant, $key, $now, $now, $now]);
 
-                // 1 = inserted (value 1); 2 = updated, LAST_INSERT_ID() holds the new value on this connection.
-                // (LAST_INSERT_ID(1) in VALUES would be overwritten by the generated id.)
-                return $rows === 1 ? 1 : (int) $db->selectOne('select last_insert_id() as v', [], false)->v;
+                return $rows === 1 ? 1 : $lastInsertId();
             case 'pgsql':
             case 'sqlite': // 3.35+ (RETURNING)
                 return (int) $db->selectOne("$insert on conflict ($t, $k) do update set $v = $table.$v + 1, $u = excluded.$u returning $v", [$tenant, $key, $now, $now], false)->last_value;
@@ -142,12 +174,12 @@ class SequenceGenerator
                 if ($seq !== null) {
                     throw new InvalidArgumentException('Sequence format must contain {SEQ} once.');
                 }
-                $seq = [$m[0], $width === '' ? 4 : (int) $width];
-                if ($seq[1] < 1 || $seq[1] > 20) {
+                $seq = $width === '' ? 4 : (int) $width;
+                if ($seq < 1 || $seq > 20) {
                     throw new InvalidArgumentException('Sequence {SEQ:n} width must be 1-20.');
                 }
 
-                return $m[0];
+                return '{SEQ}'; // the width is not part of the key: {SEQ} and {SEQ:n} share one counter
             }
             if ($width !== '') {
                 throw new InvalidArgumentException("Sequence token {{$m[1]}} takes no width.");
@@ -162,13 +194,19 @@ class SequenceGenerator
         if (strlen($key) > 191) {
             throw new InvalidArgumentException('Sequence key is longer than 191 bytes.');
         }
-        $tenant ??= app(TenantResolver::class)->current() ?? '';
+        if ($tenant === null) {
+            $tenant = app(TenantResolver::class)->current();
+            if ($tenant === null && config('elgibor.numbering.require_tenant', false)) {
+                throw new LogicException('Sequence needs a tenant (elgibor.numbering.require_tenant): pass $tenant or run inside TenantResolver::runAs().');
+            }
+            $tenant ??= '';
+        }
         if (strlen($tenant) > 64) {
             throw new InvalidArgumentException('Sequence tenant key is longer than 64 bytes.');
         }
 
         // Grows past the width instead of wrapping.
-        return str_replace($seq[0], str_pad((string) $value($tenant, $key), $seq[1], '0', STR_PAD_LEFT), $key);
+        return str_replace('{SEQ}', str_pad((string) $value($tenant, $key), $seq, '0', STR_PAD_LEFT), $key);
     }
 
     protected function connection(?string $name): Connection

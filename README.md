@@ -11,7 +11,7 @@ and reports payments the same way:
 - `PaymentReceived` + `Amount`: one event contract for bank packages (BNI, BRI), so apps write journals one way.
 - `InstallsPackage`: helpers for each package's `<pkg>:install` command.
 - `Sequence`: gapless document numbers (`INV/{YEAR}/{MONTH}/{SEQ:4}` -> `INV/2026/12/0001`), per tenant, one atomic
-  statement per number.
+  statement per number on PostgreSQL/SQLite (two on MySQL/MariaDB).
 - `LegacyConfig`: a package major fails loudly (with instructions) when the app still has removed config keys or env vars.
 - `esol-lint`: CI checks for README headings and float use in money paths.
 
@@ -43,6 +43,7 @@ The provider loads one migration, `elgibor_sequences` (for `Sequence`). To own i
 | `tenancy.gate` | `elgibor.tenant-access` | When this Gate is defined it decides access to a named tenant (`fn ($user, string $tenantId)`). |
 | `tenancy.stancl` | `true` | Use the initialized stancl/tenancy tenant. |
 | `numbering.migrations` | `true` | The provider loads the `elgibor_sequences` migration; `false` when the app publishes it. |
+| `numbering.require_tenant` | `false` | `Sequence` throws `LogicException` when no tenant is passed and `TenantResolver::current()` is null, instead of using the shared `''` series. |
 
 ### Response envelope
 
@@ -141,31 +142,45 @@ DB::transaction(function () use ($invoice) {
 });
 
 Sequence::next('PO/{BRANCH}/{YY}{MONTH}-{SEQ}', tokens: ['BRANCH' => $branch->code], tenant: $tenantKey);
-Sequence::nextWithGaps('TICKET-{SEQ:6}');            // own short transaction; gaps allowed
+Sequence::nextWithGaps('TICKET-{SEQ:6}');            // see below: gaps unless inside an open transaction
 Sequence::peek('INV/{YEAR}/{MONTH}/{SEQ:4}');         // preview, takes nothing
+Sequence::prepare('INV/{YEAR}/{MONTH}/{SEQ:4}', date: now()->addMonth()); // scheduler: create next month's row
 Sequence::seed('INV/{YEAR}/{MONTH}/{SEQ:4}', 1234, date: $date); // continue after numbers issued before (never lowers)
 ```
 
 Signature: `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string`
-(same for `nextWithGaps()` and `peek()`; `seed(string $format, int $lastValue, ...)`). Also bound in the container as
+(same for `nextWithGaps()` and `peek()`; `prepare(...): bool` (row created); `seed(string $format, int $lastValue, ...): bool`
+(counter changed)). Also bound in the container as
 `Numbering\SequenceGenerator` (singleton).
 
 - Tokens: `{YEAR}` `{YY}` `{MONTH}` `{DAY}` (from `$date`, default now), `{SEQ}` (4 digits) or `{SEQ:n}` (1-20), and
   custom tokens from `$tokens` (`{BRANCH}`). Exactly one `{SEQ}`. Custom values must match `[A-Za-z0-9._-]{1,32}`;
   an unknown or invalid token throws `InvalidArgumentException`.
-- Counter key = the format with every token filled in except `{SEQ}`, so a monthly format restarts every month and a
-  yearly one every year. The number grows past the padding (`9999` -> `10000`); it never wraps. Key <= 191 bytes.
-- Scope `(tenant, key)`. Tenant defaults to `TenantResolver::current()`, or `''` when there is none. Queued jobs pass
-  it or use `runAs()`.
+- Counter key = the format with every token filled in except `{SEQ}`, which is stored as `{SEQ}` whatever its width
+  (`A/{SEQ}` and `A/{SEQ:6}` share one counter). A monthly format restarts every month and a yearly one every year.
+  The number grows past the padding (`9999` -> `10000`); it never wraps. Key <= 191 bytes. Keys and tenants compare
+  exactly (case and trailing spaces count, also on MySQL/MariaDB: binary NO PAD collation).
+- Scope `(tenant, key)`. Tenant defaults to `TenantResolver::current()`, or `''` when there is none. A queued job,
+  command or schedule has no request: unless it passes `$tenant` or runs inside `runAs()`, it numbers in the shared
+  `''` series, and once another tenant's documents use that series too, numbers repeat within each tenant's books.
+  Set `elgibor.numbering.require_tenant` to `true` in multi-tenant apps to make that an exception.
 - Gapless: `next()` must run inside a transaction on the connection it uses, else
-  `Exceptions\SequenceOutsideTransactionException`. The counter row stays locked until commit, so a rollback
-  releases the number and concurrent callers for the same key wait (keep the transaction short). Different keys or
-  tenants never wait on each other. As with any locking write, a transaction that also locks other rows in a
-  different order can deadlock: run it with retries (`DB::transaction($callback, 3)`), as `nextWithGaps()` does.
-- Storage: table `elgibor_sequences` (`UNIQUE(tenant, key)`), one atomic upsert per number:
-  `INSERT ... ON CONFLICT (tenant, key) DO UPDATE ... RETURNING` on PostgreSQL and SQLite 3.35+;
-  `INSERT ... ON DUPLICATE KEY UPDATE last_value = LAST_INSERT_ID(last_value + 1)` on MySQL/MariaDB (plus
-  `SELECT LAST_INSERT_ID()` after an update). No `SELECT ... FOR UPDATE`. Other drivers throw `LogicException`.
+  `Exceptions\SequenceOutsideTransactionException` (also after an implicit commit, e.g. DDL on MySQL). The counter row
+  stays locked until commit, so a rollback (also of a savepoint) releases the number and concurrent callers for the
+  same key wait (keep the transaction short).
+- `nextWithGaps()` wraps `next()` in `DB::transaction(..., 3)`. Outside a transaction it commits at once, so a number
+  is lost when the caller's later work fails (gaps). Inside an open transaction it joins it as a savepoint and is as
+  gapless as `next()` there (the number is released only if the outer transaction rolls back).
+- Locking and retries: the first number of a key inserts its row. On MySQL/MariaDB that insert takes gap locks, so
+  it can wait on or deadlock with callers creating neighbouring keys. Pass retries to the caller's transaction
+  (`DB::transaction($fn, 3)`), and create rows ahead with `Sequence::prepare()` (e.g. scheduled monthly for next
+  month's keys, outside a transaction). Later numbers lock only their own row. A transaction that locks other rows
+  in a different order can deadlock as with any locking write.
+- Storage: table `elgibor_sequences`, primary key `(tenant, key)` (no surrogate id, so the MySQL upsert has a single
+  unique key and is safe for statement-based binlog). PostgreSQL and SQLite 3.35+: one statement per number,
+  `INSERT ... ON CONFLICT (tenant, key) DO UPDATE ... RETURNING`. MySQL/MariaDB:
+  `UPDATE ... SET last_value = LAST_INSERT_ID(last_value + 1)` + `SELECT LAST_INSERT_ID()`; for a new key
+  `INSERT ... ON DUPLICATE KEY UPDATE` instead. No `SELECT ... FOR UPDATE`. Other drivers throw `LogicException`.
 - laravel-accounting keeps its own `acc_journal_sequences` (already correct and lock-safe); moving its counters
   would add risk for no gain.
 
@@ -298,7 +313,7 @@ Real databases (CI job "Full suite + concurrency"): `SUPPORT_TEST_DATABASE=suppo
 ## Performance
 
 `vendor/bin/phpunit --group performance` (excluded from `composer test`). `Sequence::next()` sends one statement
-per number (MySQL: two after the first). Numbers per second, measured 2026-12-27 on a 2 vCPU Xeon Gold 6138 VM,
+per number on PostgreSQL/SQLite, two on MySQL/MariaDB. Numbers per second, measured 2026-12-27 on a 2 vCPU Xeon Gold 6138 VM,
 PHP 8.4, MySQL 8.4 and PostgreSQL 16 in local rootless containers (each round trip crosses the container network):
 
 | Driver | One transaction per number | Statement only (one transaction) | Contended: 8 processes, one key |

@@ -34,7 +34,7 @@ php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 | `Console\InstallsPackage` | Trait for `<pkg>:install {--force}`: `publishTags(array $tags)`, `publishedMigrationExists(string $suffix)`, `permissionsHint(string $configKey)`, `nextSteps(array $steps)` |
 | `Config\LegacyConfig` | `env(array $names): array` (call in config files), `assertAbsent(string $package, string $configKey, array $removed, array $removedEnv = [])` → `Exceptions\LegacyConfigException` everywhere except a warning in `MAINTENANCE_COMMANDS` and the install command declared for that config key; `installCommand(string $configKey, string $command)` (call in `register()`); `raise(LegacyConfigException, ?string $configKey = null)` (`@internal`, same semantics, used by `PackageRoutes`) |
 | `Scramble\ApiResponseExtension` (`@internal`) | dedoc/scramble return-type extension for every `ApiResponse` call (`success`, `created`, `paginated`, `error`); registered by the provider only when Scramble is installed (inert at runtime) |
-| `Numbering\Sequence` (facade of `Numbering\SequenceGenerator`, singleton) | `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string` (inside a transaction on that connection, else `Exceptions\SequenceOutsideTransactionException`), `nextWithGaps(...)` (own transaction, 3 attempts), `peek(...)` (no increment), `seed(string $format, int $lastValue, ...)` (only raises); `fake(): Testing\SequenceFake` |
+| `Numbering\Sequence` (facade of `Numbering\SequenceGenerator`, singleton) | `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string` (inside a transaction on that connection, else `Exceptions\SequenceOutsideTransactionException`), `nextWithGaps(...)` (`DB::transaction(..., 3)`: own transaction, or a savepoint of an open one, then as gapless as that), `peek(...)` (no increment, write PDO), `prepare(...): bool` (creates the row, value 0, idempotent), `seed(string $format, int $lastValue, ...): bool` (only raises; true when changed); `fake(): Testing\SequenceFake` |
 | `Lint\Lint` (`@internal`) + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
 
 Routes: none.
@@ -50,6 +50,7 @@ Routes: none.
 - `tenancy.gate`: `elgibor.tenant-access`; when defined it decides access to a named tenant.
 - `tenancy.stancl`: use the initialized stancl/tenancy tenant (true).
 - `numbering.migrations`: the provider loads the `elgibor_sequences` migration (true).
+- `numbering.require_tenant`: throw when no tenant is passed and the resolver returns null (false).
 
 ## Permissions
 
@@ -90,11 +91,13 @@ None fired. `Payments\PaymentReceived` is implemented by the paid events of lara
 - LegacyConfig: throws everywhere (HTTP, workers, route:cache, scheduled commands) except the maintenance commands and the package's own declared install command (never any `*:install`), which warn (command read from argv: providers boot before it resolves); env checks read `<key>.removed_env` (config:cache safe).
 - `current()` never reads the auth guard (stale user in long-running workers): background work must use `runAs()`.
 - Scramble does not analyze vendor source: any new `ApiResponse` method needs a case in `Scramble\ApiResponseExtension` (tests/ScrambleTest.php).
-- Sequence: one atomic upsert per number on `elgibor_sequences` `UNIQUE(tenant, key)` (MySQL: plus
-  `SELECT LAST_INSERT_ID()` after an update; the insert path returns 1 from the affected-row count because the
-  generated id overwrites `LAST_INSERT_ID(1)`), never `SELECT ... FOR UPDATE`; `next()` refuses to run outside a
-  transaction (gapless: the row lock is held until commit, a rollback releases the number); key = format with every
-  token but `{SEQ}` filled in, <= 191 bytes; custom token values `[A-Za-z0-9._-]{1,32}`; tenant <= 64, default
+- Sequence: `elgibor_sequences` PRIMARY KEY `(tenant, key)`, no surrogate id, binary NO PAD collation on MySQL
+  (`utf8mb4_0900_bin`) / MariaDB (`utf8mb4_nopad_bin`; `utf8mb4_bin` is PAD SPACE). PostgreSQL/SQLite: one
+  `ON CONFLICT ... RETURNING` upsert per number. MySQL: `UPDATE ... LAST_INSERT_ID(last_value + 1)` + `SELECT
+  LAST_INSERT_ID()`, the `ON DUPLICATE KEY UPDATE` upsert only for a new key (affected rows 1 = inserted = value 1).
+  Never `SELECT ... FOR UPDATE`. `next()` refuses to run unless the PDO is in a transaction (gapless: the row lock is
+  held until commit, a rollback releases the number); key = format with every token filled in and `{SEQ:n}` stored
+  as `{SEQ}`, <= 191 bytes; custom token values `[A-Za-z0-9._-]{1,32}`; tenant <= 64, default
   `TenantResolver::current() ?? ''`; the counter never wraps and `seed()` never lowers it. Race test:
   tests/SequenceConcurrencyTest.php (real DB only).
 - Keep the package small: only what the shared contracts need. 1.x is strictly compatible; changing a public

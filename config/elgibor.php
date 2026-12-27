@@ -63,12 +63,16 @@ return [
     | Numbering (ElgiborSolution\Support\Numbering\Sequence)
     |--------------------------------------------------------------------------
     |
-    | The provider loads the `elgibor_sequences` migration. Set false when the
-    | app publishes it (vendor:publish --tag=elgibor-migrations) or runs it elsewhere.
+    | migrations: the provider loads the `elgibor_sequences` migration. Set false
+    | when the app publishes it (vendor:publish --tag=elgibor-migrations).
+    | require_tenant: throw when no tenant is passed and TenantResolver::current()
+    | is null, instead of counting in the shared '' tenant (e.g. a queued job
+    | that forgot runAs() would otherwise take numbers from another series).
     |
     */
     'numbering' => [
         'migrations' => true,
+        'require_tenant' => false,
     ],
 
 ];

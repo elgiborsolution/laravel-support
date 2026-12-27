@@ -11,7 +11,8 @@ use Illuminate\Support\Facades\Facade;
  * @method static string next(string $format, ?string $tenant = null, ?\Carbon\CarbonInterface $date = null, array<string, string|int> $tokens = [], ?string $connection = null)
  * @method static string nextWithGaps(string $format, ?string $tenant = null, ?\Carbon\CarbonInterface $date = null, array<string, string|int> $tokens = [], ?string $connection = null)
  * @method static string peek(string $format, ?string $tenant = null, ?\Carbon\CarbonInterface $date = null, array<string, string|int> $tokens = [], ?string $connection = null)
- * @method static void seed(string $format, int $lastValue, ?string $tenant = null, ?\Carbon\CarbonInterface $date = null, array<string, string|int> $tokens = [], ?string $connection = null)
+ * @method static bool prepare(string $format, ?string $tenant = null, ?\Carbon\CarbonInterface $date = null, array<string, string|int> $tokens = [], ?string $connection = null)
+ * @method static bool seed(string $format, int $lastValue, ?string $tenant = null, ?\Carbon\CarbonInterface $date = null, array<string, string|int> $tokens = [], ?string $connection = null)
  *
  * @see SequenceGenerator
  */
