@@ -313,17 +313,16 @@ Real databases (CI job "Full suite + concurrency"): `SUPPORT_TEST_DATABASE=suppo
 ## Performance
 
 `vendor/bin/phpunit --group performance` (excluded from `composer test`). `Sequence::next()` sends one statement
-per number on PostgreSQL/SQLite, two on MySQL/MariaDB. Numbers per second, measured 2026-12-27 on a 2 vCPU Xeon Gold 6138 VM,
-PHP 8.4, MySQL 8.4 and PostgreSQL 16 in local rootless containers (each round trip crosses the container network):
+per number on PostgreSQL/SQLite, two on MySQL/MariaDB. Numbers per second, measured 2026-12-27 in CI (GitHub
+`ubuntu-latest` runner, PHP 8.4, MySQL 8.4 / PostgreSQL 16 as service containers on tmpfs, job "Full suite +
+concurrency"); runs on shared runners vary by up to about 1.5x:
 
 | Driver | One transaction per number | Statement only (one transaction) | Contended: 8 processes, one key |
 |---|---|---|---|
-| PostgreSQL 16 | 1,143 | 1,576 | 1,063 |
-| MySQL 8.4 | 513 | 917 | 741 |
-| SQLite (memory) | 6,810 | 10,737 | n/a |
+| PostgreSQL 16 | 1,835 | 2,766 | 2,790 |
+| MySQL 8.4 | 879 | 1,347 | 1,266 |
 
-The same run in CI (GitHub `ubuntu-latest`, PHP 8.4, database services on tmpfs, job "Full suite + concurrency"):
-PostgreSQL 16 1,222 / 1,888 / 1,938, MySQL 8.4 1,769 / 2,829 / 2,126 numbers per second.
+SQLite (in memory, local 2 vCPU Xeon Gold 6138 VM): 6,810 / 10,737 numbers per second.
 
 Contended throughput is bounded by the commit rate on the one locked row; distinct keys or tenants scale independently.
 
