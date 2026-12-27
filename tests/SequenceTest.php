@@ -135,6 +135,16 @@ class SequenceTest extends TestCase
 
     public function test_prepare_creates_the_row_once_and_next_starts_at_one(): void
     {
+        DB::beginTransaction();
+        try {
+            Sequence::prepare(self::FORMAT, date: $this->date());
+            $this->fail('expected LogicException');
+        } catch (\LogicException $e) {
+            $this->assertStringContainsString('outside a transaction', $e->getMessage());
+        } finally {
+            DB::rollBack();
+        }
+
         $this->assertTrue(Sequence::prepare(self::FORMAT, date: $this->date()));
         $this->assertFalse(Sequence::prepare(self::FORMAT, date: $this->date()));
         $this->assertSame('INV/2026/12/0001', Sequence::peek(self::FORMAT, date: $this->date()));
@@ -233,8 +243,8 @@ class SequenceTest extends TestCase
         DB::rollBack();
 
         $mysql = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
-        // MySQL: UPDATE + SELECT LAST_INSERT_ID(); a new key: UPDATE (0 rows) + INSERT.
-        $this->assertCount($mysql ? 4 : 2, $queries);
+        // MySQL: the upsert + SELECT LAST_INSERT_ID() after an update; a new key: the upsert only.
+        $this->assertCount($mysql ? 3 : 2, $queries);
         $this->assertStringNotContainsStringIgnoringCase('for update', implode(' ', array_column($queries, 'query')));
     }
 

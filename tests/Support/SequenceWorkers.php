@@ -12,9 +12,10 @@ final class SequenceWorkers
      *
      * @param  list<int>  $counts  numbers each worker commits
      * @param  list<int>  $rollbackEvery  per worker: roll back every Nth attempt (0 = never)
+     * @param  array<string, string>  $env  extra worker env (SUPPORT_WORKER_ATTEMPTS, SUPPORT_WORKER_FRESH)
      * @return array{workers: list<array{committed: list<string>, rolled_back: list<string>, seconds: float}>, seconds: float}
      */
-    public static function run(array $counts, array $rollbackEvery = [], bool $record = true): array
+    public static function run(array $counts, array $rollbackEvery = [], bool $record = true, array $env = []): array
     {
         $dir = sys_get_temp_dir().'/support-seq-'.bin2hex(random_bytes(4));
         mkdir($dir);
@@ -24,7 +25,7 @@ final class SequenceWorkers
             foreach ($counts as $i => $count) {
                 $worker = new Process(
                     [PHP_BINARY, __DIR__.'/sequence-worker.php', (string) $count, (string) ($rollbackEvery[$i] ?? 0), $record ? '1' : '0'],
-                    env: ['SUPPORT_WORKER_READY' => "$dir/ready-$i", 'SUPPORT_WORKER_GO' => $go],
+                    env: ['SUPPORT_WORKER_READY' => "$dir/ready-$i", 'SUPPORT_WORKER_GO' => $go] + $env,
                 );
                 $worker->setTimeout(120);
                 $worker->start();

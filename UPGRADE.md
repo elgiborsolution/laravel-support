@@ -21,6 +21,10 @@ php artisan vendor:publish --tag=elgibor-migrations
 'numbering' => ['migrations' => false],
 ```
 
+On MySQL older than 8.0.17 the table uses `utf8mb4_bin` (no `utf8mb4_0900_bin` there): counter keys and tenants that
+differ only by trailing spaces share a counter. Case is still compared exactly. MySQL 8.0.17+, MariaDB, PostgreSQL
+and SQLite compare exactly.
+
 ## 1.0 -> 1.1
 
 No breaking changes.

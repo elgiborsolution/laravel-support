@@ -9,10 +9,12 @@ return new class extends Migration
     public function up(): void
     {
         // MySQL/MariaDB default collations ignore case and trailing spaces: 'ABC'/'abc' would share a counter.
-        // Binary NO PAD collations compare bytes (utf8mb4_bin is PAD SPACE). PostgreSQL/SQLite compare bytes already.
-        $collation = match (Schema::getConnection()->getDriverName()) {
-            'mariadb' => 'utf8mb4_nopad_bin',
-            'mysql' => Schema::getConnection()->isMaria() ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin',
+        // Binary NO PAD collations compare bytes. utf8mb4_bin (MySQL < 8.0.17 fallback) is binary but PAD SPACE:
+        // case counts, trailing spaces do not. PostgreSQL/SQLite compare bytes already.
+        $db = Schema::getConnection();
+        $collation = match (true) {
+            $db->getDriverName() === 'mariadb', $db->getDriverName() === 'mysql' && $db->isMaria() => 'utf8mb4_nopad_bin',
+            $db->getDriverName() === 'mysql' => version_compare($db->getServerVersion(), '8.0.17', '>=') ? 'utf8mb4_0900_bin' : 'utf8mb4_bin',
             default => null,
         };
 

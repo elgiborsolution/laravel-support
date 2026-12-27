@@ -69,15 +69,18 @@ class SequenceGenerator
     }
 
     /**
-     * Create the counter row (value 0) if missing, so the first next() takes only a row lock (MySQL: no insert
-     * gap locks). Idempotent; call it outside a transaction, e.g. from the scheduler for next month's keys.
-     * Returns whether the row was created.
+     * Create the counter row (value 0) if missing, e.g. from the scheduler for next month's keys. Idempotent.
+     * Must run outside a transaction (MySQL: INSERT IGNORE inside one keeps a shared lock that deadlocks with the
+     * next() that follows). Returns whether the row was created.
      *
      * @param  array<string, string|int>  $tokens
      */
     public function prepare(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): bool
     {
         $db = $this->connection($connection);
+        if ($db->getPdo()->inTransaction()) {
+            throw new LogicException('Sequence::prepare() must run outside a transaction.');
+        }
         $created = false;
         $this->build($format, $tenant, $date, $tokens, function (string $t, string $key) use ($db, &$created) {
             $now = now();
@@ -91,7 +94,7 @@ class SequenceGenerator
 
     /**
      * Continue after numbers issued before (migration): the next number is $lastValue + 1. Never lowers a counter.
-     * Returns whether the counter changed.
+     * Run it outside the app's transactions (deploy/migration step), like prepare(). Returns whether the counter changed.
      *
      * @param  array<string, string|int>  $tokens
      */
@@ -118,8 +121,7 @@ class SequenceGenerator
     }
 
     /**
-     * PostgreSQL/SQLite: one upsert per number. MySQL/MariaDB: UPDATE first (record lock only) + SELECT LAST_INSERT_ID();
-     * the upsert only for the first number of a key. The first number is 1.
+     * One upsert per number; MySQL/MariaDB add SELECT LAST_INSERT_ID() after an update. The first number is 1.
      */
     protected function increment(Connection $db, string $tenant, string $key): int
     {
@@ -132,14 +134,12 @@ class SequenceGenerator
         switch ($db->getDriverName()) {
             case 'mysql':
             case 'mariadb':
-                $lastInsertId = fn () => (int) $db->selectOne('select last_insert_id() as v', [], false)->v;
-                if ($db->affectingStatement("update $table set $v = last_insert_id($v + 1), $u = ? where $t = ? and $k = ?", [$now, $tenant, $key]) === 1) {
-                    return $lastInsertId();
-                }
-                // No row yet: 1 = inserted (value 1); 2 = a concurrent caller inserted it first, so it was updated.
+                // Upsert first: with (tenant, key) as the only unique key an existing row takes just its record lock.
+                // (An UPDATE-first that misses takes a gap lock, and two callers on one new key then deadlock.)
                 $rows = $db->affectingStatement("$insert on duplicate key update $v = last_insert_id($v + 1), $u = ?", [$tenant, $key, $now, $now, $now]);
 
-                return $rows === 1 ? 1 : $lastInsertId();
+                // 1 = inserted (value 1); 2 = updated, LAST_INSERT_ID() holds the new value on this connection.
+                return $rows === 1 ? 1 : (int) $db->selectOne('select last_insert_id() as v', [], false)->v;
             case 'pgsql':
             case 'sqlite': // 3.35+ (RETURNING)
                 return (int) $db->selectOne("$insert on conflict ($t, $k) do update set $v = $table.$v + 1, $u = excluded.$u returning $v", [$tenant, $key, $now, $now], false)->last_value;

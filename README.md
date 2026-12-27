@@ -144,7 +144,7 @@ DB::transaction(function () use ($invoice) {
 Sequence::next('PO/{BRANCH}/{YY}{MONTH}-{SEQ}', tokens: ['BRANCH' => $branch->code], tenant: $tenantKey);
 Sequence::nextWithGaps('TICKET-{SEQ:6}');            // see below: gaps unless inside an open transaction
 Sequence::peek('INV/{YEAR}/{MONTH}/{SEQ:4}');         // preview, takes nothing
-Sequence::prepare('INV/{YEAR}/{MONTH}/{SEQ:4}', date: now()->addMonth()); // scheduler: create next month's row
+Sequence::prepare('INV/{YEAR}/{MONTH}/{SEQ:4}', date: now()->addMonth()); // optional, outside a transaction
 Sequence::seed('INV/{YEAR}/{MONTH}/{SEQ:4}', 1234, date: $date); // continue after numbers issued before (never lowers)
 ```
 
@@ -159,7 +159,9 @@ Signature: `next(string $format, ?string $tenant = null, ?CarbonInterface $date 
 - Counter key = the format with every token filled in except `{SEQ}`, which is stored as `{SEQ}` whatever its width
   (`A/{SEQ}` and `A/{SEQ:6}` share one counter). A monthly format restarts every month and a yearly one every year.
   The number grows past the padding (`9999` -> `10000`); it never wraps. Key <= 191 bytes. Keys and tenants compare
-  exactly (case and trailing spaces count, also on MySQL/MariaDB: binary NO PAD collation).
+  exactly (case and trailing spaces count, also on MySQL 8.0.17+/MariaDB: binary NO PAD collation). On MySQL
+  < 8.0.17 the migration falls back to `utf8mb4_bin`: case still counts, but keys or tenants that differ only by
+  trailing spaces share a counter.
 - Scope `(tenant, key)`. Tenant defaults to `TenantResolver::current()`, or `''` when there is none. A queued job,
   command or schedule has no request: unless it passes `$tenant` or runs inside `runAs()`, it numbers in the shared
   `''` series, and once another tenant's documents use that series too, numbers repeat within each tenant's books.
@@ -171,16 +173,19 @@ Signature: `next(string $format, ?string $tenant = null, ?CarbonInterface $date 
 - `nextWithGaps()` wraps `next()` in `DB::transaction(..., 3)`. Outside a transaction it commits at once, so a number
   is lost when the caller's later work fails (gaps). Inside an open transaction it joins it as a savepoint and is as
   gapless as `next()` there (the number is released only if the outer transaction rolls back).
-- Locking and retries: the first number of a key inserts its row. On MySQL/MariaDB that insert takes gap locks, so
-  it can wait on or deadlock with callers creating neighbouring keys. Pass retries to the caller's transaction
-  (`DB::transaction($fn, 3)`), and create rows ahead with `Sequence::prepare()` (e.g. scheduled monthly for next
-  month's keys, outside a transaction). Later numbers lock only their own row. A transaction that locks other rows
-  in a different order can deadlock as with any locking write.
+- Locking: every number, the first of a new key included, locks only its own `(tenant, key)` row. A held counter
+  never blocks other keys or tenants, and callers taking the first number of the same new key queue on that row
+  without deadlocking (tested on MySQL 8.4 and PostgreSQL 16 with 8 processes, no retries). Still pass retries to
+  the caller's transaction (`DB::transaction($fn, 3)`): a transaction that also locks other rows in a different order
+  can deadlock, as with any locking write.
+- `prepare()` (create a row ahead, value 0, idempotent) and `seed()` must run outside the app's transactions
+  (scheduler, deploy or migration step). `prepare()` throws inside one: on MySQL its `INSERT IGNORE` would keep a
+  shared lock that deadlocks with the `next()` that follows. Neither is needed for correctness.
 - Storage: table `elgibor_sequences`, primary key `(tenant, key)` (no surrogate id, so the MySQL upsert has a single
   unique key and is safe for statement-based binlog). PostgreSQL and SQLite 3.35+: one statement per number,
   `INSERT ... ON CONFLICT (tenant, key) DO UPDATE ... RETURNING`. MySQL/MariaDB:
-  `UPDATE ... SET last_value = LAST_INSERT_ID(last_value + 1)` + `SELECT LAST_INSERT_ID()`; for a new key
-  `INSERT ... ON DUPLICATE KEY UPDATE` instead. No `SELECT ... FOR UPDATE`. Other drivers throw `LogicException`.
+  `INSERT ... ON DUPLICATE KEY UPDATE last_value = LAST_INSERT_ID(last_value + 1)`, plus `SELECT LAST_INSERT_ID()`
+  after an update (a new key needs only the insert). No `SELECT ... FOR UPDATE`. Other drivers throw `LogicException`.
 - laravel-accounting keeps its own `acc_journal_sequences` (already correct and lock-safe); moving its counters
   would add risk for no gain.
 
@@ -313,7 +318,7 @@ Real databases (CI job "Full suite + concurrency"): `SUPPORT_TEST_DATABASE=suppo
 ## Performance
 
 `vendor/bin/phpunit --group performance` (excluded from `composer test`). `Sequence::next()` sends one statement
-per number on PostgreSQL/SQLite, two on MySQL/MariaDB. Numbers per second, measured 2026-12-27 in CI (GitHub
+per number on PostgreSQL/SQLite; MySQL/MariaDB add `SELECT LAST_INSERT_ID()` after the first. Numbers per second, measured 2026-12-27 in CI (GitHub
 `ubuntu-latest` runner, PHP 8.4, MySQL 8.4 / PostgreSQL 16 as service containers on tmpfs, job "Full suite +
 concurrency"); runs on shared runners vary by up to about 1.5x:
 

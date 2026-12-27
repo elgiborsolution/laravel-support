@@ -2,6 +2,7 @@
 
 namespace ElgiborSolution\Support\Tests;
 
+use ElgiborSolution\Support\Numbering\Sequence;
 use ElgiborSolution\Support\Tests\Support\SequenceWorkers;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
@@ -46,5 +47,45 @@ class SequenceConcurrencyTest extends TestCase
         $all = array_map(fn ($n) => (int) substr($n, -4), array_merge($committed, $rolledBack));
         $this->assertSame(500, max($all));
         $this->assertCount(500 + count($rolledBack), $all);
+    }
+
+    public function test_eight_workers_take_the_first_number_of_the_same_new_keys_without_deadlock(): void
+    {
+        // No retries: a deadlock (MySQL 1213 / PostgreSQL 40P01) fails a worker and so the test.
+        $run = SequenceWorkers::run(array_fill(0, 8, 100), record: false, env: ['SUPPORT_WORKER_ATTEMPTS' => '1', 'SUPPORT_WORKER_FRESH' => '1']);
+
+        $committed = array_merge(...array_column($run['workers'], 'committed'));
+        $this->assertCount(800, array_unique($committed));
+        $this->assertSame(100, DB::table('elgibor_sequences')->where('key', 'like', 'NEW/%')->count());
+        $this->assertSame(0, DB::table('elgibor_sequences')->where('key', 'like', 'NEW/%')->where('last_value', '<>', 8)->count());
+    }
+
+    public function test_a_held_counter_does_not_block_other_tenants_or_keys(): void
+    {
+        config(['database.connections.other' => config('database.connections.'.config('database.default'))]);
+        $other = DB::connection('other');
+        $mysql = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
+        $other->statement($mysql ? 'set session innodb_lock_wait_timeout = 1' : "set lock_timeout = '1s'");
+        $date = \Carbon\CarbonImmutable::parse('2026-12-27');
+        Sequence::seed('HELD/{SEQ}', 5, tenant: 'tenant-b', date: $date); // an existing neighbour row
+
+        DB::beginTransaction();
+        try {
+            // Held: tenant-a's first number (insert path) and tenant-b's existing counter.
+            $this->assertSame('HELD/0001', Sequence::next('HELD/{SEQ}', tenant: 'tenant-a', date: $date));
+            $this->assertSame('HELD/0006', Sequence::next('HELD/{SEQ}', tenant: 'tenant-b', date: $date));
+
+            // Another connection: neighbouring tenants' and keys' first numbers must not wait (1 s timeout = blocked).
+            $numbers = $other->transaction(fn () => [
+                Sequence::next('HELD/{SEQ}', tenant: 'tenant-a0', date: $date, connection: 'other'), // between a and b
+                Sequence::next('HELD/{SEQ}', tenant: 'tenant-c', date: $date, connection: 'other'),
+                Sequence::next('HELD/{SEQ}', tenant: '', date: $date, connection: 'other'),
+                Sequence::next('HELD2/{SEQ}', tenant: 'tenant-a', date: $date, connection: 'other'),
+            ]);
+        } finally {
+            DB::rollBack();
+            DB::purge('other');
+        }
+        $this->assertSame(['HELD/0001', 'HELD/0001', 'HELD/0001', 'HELD2/0001'], $numbers);
     }
 }

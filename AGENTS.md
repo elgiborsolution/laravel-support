@@ -34,7 +34,7 @@ php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 | `Console\InstallsPackage` | Trait for `<pkg>:install {--force}`: `publishTags(array $tags)`, `publishedMigrationExists(string $suffix)`, `permissionsHint(string $configKey)`, `nextSteps(array $steps)` |
 | `Config\LegacyConfig` | `env(array $names): array` (call in config files), `assertAbsent(string $package, string $configKey, array $removed, array $removedEnv = [])` → `Exceptions\LegacyConfigException` everywhere except a warning in `MAINTENANCE_COMMANDS` and the install command declared for that config key; `installCommand(string $configKey, string $command)` (call in `register()`); `raise(LegacyConfigException, ?string $configKey = null)` (`@internal`, same semantics, used by `PackageRoutes`) |
 | `Scramble\ApiResponseExtension` (`@internal`) | dedoc/scramble return-type extension for every `ApiResponse` call (`success`, `created`, `paginated`, `error`); registered by the provider only when Scramble is installed (inert at runtime) |
-| `Numbering\Sequence` (facade of `Numbering\SequenceGenerator`, singleton) | `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string` (inside a transaction on that connection, else `Exceptions\SequenceOutsideTransactionException`), `nextWithGaps(...)` (`DB::transaction(..., 3)`: own transaction, or a savepoint of an open one, then as gapless as that), `peek(...)` (no increment, write PDO), `prepare(...): bool` (creates the row, value 0, idempotent), `seed(string $format, int $lastValue, ...): bool` (only raises; true when changed); `fake(): Testing\SequenceFake` |
+| `Numbering\Sequence` (facade of `Numbering\SequenceGenerator`, singleton) | `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string` (inside a transaction on that connection, else `Exceptions\SequenceOutsideTransactionException`), `nextWithGaps(...)` (`DB::transaction(..., 3)`: own transaction, or a savepoint of an open one, then as gapless as that), `peek(...)` (no increment, write PDO), `prepare(...): bool` (creates the row, value 0, idempotent; outside a transaction only), `seed(string $format, int $lastValue, ...): bool` (only raises; true when changed); `fake(): Testing\SequenceFake` |
 | `Lint\Lint` (`@internal`) + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
 
 Routes: none.
@@ -91,11 +91,13 @@ None fired. `Payments\PaymentReceived` is implemented by the paid events of lara
 - LegacyConfig: throws everywhere (HTTP, workers, route:cache, scheduled commands) except the maintenance commands and the package's own declared install command (never any `*:install`), which warn (command read from argv: providers boot before it resolves); env checks read `<key>.removed_env` (config:cache safe).
 - `current()` never reads the auth guard (stale user in long-running workers): background work must use `runAs()`.
 - Scramble does not analyze vendor source: any new `ApiResponse` method needs a case in `Scramble\ApiResponseExtension` (tests/ScrambleTest.php).
-- Sequence: `elgibor_sequences` PRIMARY KEY `(tenant, key)`, no surrogate id, binary NO PAD collation on MySQL
-  (`utf8mb4_0900_bin`) / MariaDB (`utf8mb4_nopad_bin`; `utf8mb4_bin` is PAD SPACE). PostgreSQL/SQLite: one
-  `ON CONFLICT ... RETURNING` upsert per number. MySQL: `UPDATE ... LAST_INSERT_ID(last_value + 1)` + `SELECT
-  LAST_INSERT_ID()`, the `ON DUPLICATE KEY UPDATE` upsert only for a new key (affected rows 1 = inserted = value 1).
-  Never `SELECT ... FOR UPDATE`. `next()` refuses to run unless the PDO is in a transaction (gapless: the row lock is
+- Sequence: `elgibor_sequences` PRIMARY KEY `(tenant, key)`, no surrogate id, binary NO PAD collation on MySQL 8.0.17+
+  (`utf8mb4_0900_bin`) / MariaDB (`utf8mb4_nopad_bin`); older MySQL falls back to `utf8mb4_bin` (PAD SPACE). One
+  upsert per number: `ON CONFLICT ... RETURNING` (PostgreSQL/SQLite), `ON DUPLICATE KEY UPDATE last_value =
+  LAST_INSERT_ID(last_value + 1)` + `SELECT LAST_INSERT_ID()` when 2 rows are affected (MySQL; 1 = inserted = value 1).
+  Keep it upsert-first: an UPDATE-first that misses takes a gap lock and two callers on one new key deadlock
+  (tests/SequenceConcurrencyTest.php covers that and cross-tenant blocking). Never `SELECT ... FOR UPDATE`.
+  `prepare()` throws inside a transaction. `next()` refuses to run unless the PDO is in a transaction (gapless: the row lock is
   held until commit, a rollback releases the number); key = format with every token filled in and `{SEQ:n}` stored
   as `{SEQ}`, <= 191 bytes; custom token values `[A-Za-z0-9._-]{1,32}`; tenant <= 64, default
   `TenantResolver::current() ?? ''`; the counter never wraps and `seed()` never lowers it. Race test:
