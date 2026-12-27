@@ -307,6 +307,9 @@ PHP 8.4, MySQL 8.4 and PostgreSQL 16 in local rootless containers (each round tr
 | MySQL 8.4 | 513 | 917 | 741 |
 | SQLite (memory) | 6,810 | 10,737 | n/a |
 
+The same run in CI (GitHub `ubuntu-latest`, PHP 8.4, database services on tmpfs, job "Full suite + concurrency"):
+PostgreSQL 16 1,222 / 1,888 / 1,938, MySQL 8.4 1,769 / 2,829 / 2,126 numbers per second.
+
 Contended throughput is bounded by the commit rate on the one locked row; distinct keys or tenants scale independently.
 
 ## Upgrading
