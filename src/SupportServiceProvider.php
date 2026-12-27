@@ -3,6 +3,7 @@
 namespace ElgiborSolution\Support;
 
 use ElgiborSolution\Support\Exceptions\ApiExceptionRenderer;
+use ElgiborSolution\Support\Numbering\SequenceGenerator;
 use ElgiborSolution\Support\Tenancy\TenantResolver;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Request;
@@ -16,6 +17,7 @@ class SupportServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/elgibor.php', 'elgibor');
 
         $this->app->singleton(ApiExceptionRenderer::class);
+        $this->app->singleton(SequenceGenerator::class);
         // scoped: runAs() state never leaks between requests or jobs.
         $this->app->scoped(TenantResolver::class, fn ($app) => $app->make(config('elgibor.tenancy.resolver')));
     }
@@ -24,6 +26,10 @@ class SupportServiceProvider extends ServiceProvider
     {
         if ($this->app->runningInConsole()) {
             $this->publishes([__DIR__.'/../config/elgibor.php' => config_path('elgibor.php')], 'elgibor-config');
+            $this->publishes([__DIR__.'/../database/migrations' => database_path('migrations')], 'elgibor-migrations');
+        }
+        if (config('elgibor.numbering.migrations', true)) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         }
 
         // Inactive unless elgibor.responses.envelope; then only marked package routes are affected.
