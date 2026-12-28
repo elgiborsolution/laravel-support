@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [1.3.0] - Unreleased
+
+### Added
+
+- Status lifecycle: `Lifecycle\HasLifecycle` (trait) + `Lifecycle\Lifecycle` (definition, fluent `make()->transition()`
+  or `fromArray()` for the module spec's `lifecycle:` block) + `Lifecycle\Transition`. `transition($action, reason:,
+  actor:)` checks the transition's 3-segment permission with the actor's `can()` and the actor's tenant access,
+  the required reason, then locks the row (`SELECT ... FOR UPDATE`), re-checks the current state, saves it and writes
+  a history row in one transaction. `startLifecycle()` enters the initial state. A null actor is accepted only inside
+  `Lifecycle::asSystem()`. Query helpers `allowedTransitions($user)`, `canTransition()`, `lifecycleHistory()`, scope
+  `whereTransitionAllowed()`.
+- `Lifecycle\LifecycleException` (`HttpException` + `ApiException`): `LIFECYCLE_FORBIDDEN` (403),
+  `LIFECYCLE_TRANSITION_NOT_ALLOWED` (422), `LIFECYCLE_REASON_REQUIRED` (422).
+- Event `Lifecycle\LifecycleTransitioned`, dispatched after commit.
+- Migration `elgibor_lifecycle_history` (model `Lifecycle\LifecycleHistory`), loaded by the provider (config
+  `elgibor.lifecycle.migrations`, default true), publishable with tag `elgibor-migrations`.
+- Validation rule `Validation\IndonesianRegionCode`: dotted Kemendagri code format per level (province, city,
+  district, subdistrict) and parent consistency; format only.
+
+### Changed
+
+- The provider loads each migration file under its own switch (`numbering.migrations`, `lifecycle.migrations`)
+  instead of the whole directory; apps that switched numbering off keep it off.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added

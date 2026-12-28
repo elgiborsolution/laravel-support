@@ -48,7 +48,7 @@ class LifecycleTest extends TestCase
 
     private function user(array $permissions = self::ALL, ?string $tenant = 't1'): LifecycleUser
     {
-        return LifecycleUser::with($permissions, $tenant);
+        return LifecycleUser::holding($permissions, $tenant);
     }
 
     private function assertLifecycleError(int $status, string $code, \Closure $callback): void

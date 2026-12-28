@@ -15,7 +15,7 @@ class LifecycleUser extends User
     public array $permissions = [];
 
     /** @param list<string> $permissions */
-    public static function with(array $permissions, ?string $tenant = null, int $id = 7): self
+    public static function holding(array $permissions, ?string $tenant = null, int $id = 7): self
     {
         $user = new self(['id' => $id, 'tenant_id' => $tenant]);
         $user->exists = true;

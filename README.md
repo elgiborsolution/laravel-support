@@ -12,6 +12,10 @@ and reports payments the same way:
 - `InstallsPackage`: helpers for each package's `<pkg>:install` command.
 - `Sequence`: gapless document numbers (`INV/{YEAR}/{MONTH}/{SEQ:4}` -> `INV/2026/12/0001`), per tenant, one atomic
   statement per number on PostgreSQL/SQLite (two on MySQL/MariaDB).
+- `HasLifecycle` + `Lifecycle`: a declarative status lifecycle on a model column (active -> idle -> resigned):
+  permission per transition, row lock, history table, `LifecycleTransitioned` event after commit.
+- `IndonesianRegionCode`: validation rule for official dotted region codes (`32.73.01.1002`) per level, with parent
+  consistency.
 - `LegacyConfig`: a package major fails loudly (with instructions) when the app still has removed config keys or env vars.
 - `esol-lint`: CI checks for README headings and float use in money paths.
 
@@ -20,14 +24,15 @@ and reports payments the same way:
 ```bash
 composer require elgibor-solution/laravel-support
 php artisan vendor:publish --tag=elgibor-config   # optional: config/elgibor.php (envelope, tenancy)
-php artisan migrate                               # creates elgibor_sequences (used by Sequence)
+php artisan migrate                               # creates elgibor_sequences (Sequence), elgibor_lifecycle_history (HasLifecycle)
 ```
 
 Packages require it themselves; apps only publish the config when they change tenancy rules. To switch every
 Elgibor package to the envelope set `ELGIBOR_RESPONSE_ENVELOPE=true`.
 The service provider is auto-discovered. No routes. PHP ^8.3, Laravel 12 or 13.
-The provider loads one migration, `elgibor_sequences` (for `Sequence`). To own it instead, publish it with
-`php artisan vendor:publish --tag=elgibor-migrations` and set `elgibor.numbering.migrations` to `false`.
+The provider loads two migrations, `elgibor_sequences` (for `Sequence`) and `elgibor_lifecycle_history` (for
+`HasLifecycle`). To own them instead, publish them with `php artisan vendor:publish --tag=elgibor-migrations` and set
+`elgibor.numbering.migrations` / `elgibor.lifecycle.migrations` to `false` (one switch per migration).
 
 ## Configuration
 
@@ -43,6 +48,7 @@ The provider loads one migration, `elgibor_sequences` (for `Sequence`). To own i
 | `tenancy.gate` | `elgibor.tenant-access` | When this Gate is defined it decides access to a named tenant (`fn ($user, string $tenantId)`). |
 | `tenancy.stancl` | `true` | Use the initialized stancl/tenancy tenant. |
 | `numbering.migrations` | `true` | The provider loads the `elgibor_sequences` migration; `false` when the app publishes it. |
+| `lifecycle.migrations` | `true` | The provider loads the `elgibor_lifecycle_history` migration; `false` when the app publishes it. |
 | `numbering.require_tenant` | `false` | `Sequence` throws `LogicException` when no tenant is passed and `TenantResolver::current()` is null, instead of using the shared `''` series. |
 
 ### Response envelope
@@ -189,6 +195,82 @@ Signature: `next(string $format, ?string $tenant = null, ?CarbonInterface $date 
 - laravel-accounting keeps its own `acc_journal_sequences` (already correct and lock-safe); moving its counters
   would add risk for no gain.
 
+### Status lifecycle
+
+A status column with declared transitions, each guarded by a 3-segment permission. The model returns its
+definition from `lifecycle()`:
+
+```php
+use ElgiborSolution\Support\Lifecycle\HasLifecycle;
+use ElgiborSolution\Support\Lifecycle\Lifecycle;
+
+class Salesman extends Model
+{
+    use HasLifecycle;
+
+    public function lifecycle(): Lifecycle
+    {
+        // permissions: 'Module.Resource' -> each action's permission is 'DataSales.Salesmen.<Action>'
+        return Lifecycle::make('status', permissions: 'DataSales.Salesmen', initial: 'active')
+            ->transition('Idle', from: ['active'], to: 'idle', reasonRequired: true)
+            ->transition('Activate', from: ['idle'], to: 'active')
+            ->transition('Resign', from: ['active', 'idle'], to: 'resigned', reasonRequired: true);
+    }
+}
+
+$salesman->transition('Idle', reason: 'Cuti', actor: $request->user());   // 403 / 422 as LifecycleException
+Lifecycle::asSystem(fn () => $salesman->startLifecycle());              // approval listener: null -> active
+$salesman->allowedTransitions($request->user());                        // ['Idle', 'Resign'] (no queries)
+$salesman->canTransition('Resign', $request->user());                   // bool
+$salesman->lifecycleHistory()->get();                                    // LifecycleHistory rows, oldest first
+Salesman::query()->whereTransitionAllowed('Resign');                     // rows whose state allows Resign
+```
+
+The module spec's `lifecycle:` block maps 1:1 onto `Lifecycle::fromArray($block, permissions: 'DataSales.Salesmen')`
+(keys `field`, `initial`, `tenant_attribute`, `transitions: [{action, from, to, permission, reason_required}]`;
+unknown keys throw). A transition's own `permission` wins over the prefix; without either, the definition throws.
+
+- `transition(string $action, ?string $reason = null, ?Authenticatable $actor = null): static`. Checks, in order:
+  the action exists (422 `LIFECYCLE_TRANSITION_NOT_ALLOWED`); the actor holds the permission via
+  `$actor->can($permission, $model)` and may access the model's tenant (`TenantResolver::allows()`, when the model's
+  `tenant_id` is set), else 403 `LIFECYCLE_FORBIDDEN` (before the state, so it is not revealed); a required reason is
+  present after trimming (422 `LIFECYCLE_REASON_REQUIRED`). Then, in one transaction on the model's connection
+  (3 attempts on deadlock; a savepoint inside an open transaction): `SELECT ... FOR UPDATE` on the row, the
+  current state must be a `from` state (422 `LIFECYCLE_TRANSITION_NOT_ALLOWED`), the status is saved (model events
+  fire), a history row is written, and `LifecycleTransitioned` is dispatched after the outermost commit (never on
+  rollback). The caller's instance gets the new status and `updated_at`.
+- Actor: `null` throws `LogicException` unless the code runs inside `Lifecycle::asSystem(fn () => ...)` (queued
+  jobs, schedules, listeners); the history then stores no actor. An actor passed inside `asSystem()` is still
+  authorized.
+- `startLifecycle(?Authenticatable $actor = null)` sets `initial` from null or any state outside the lifecycle
+  (e.g. `pending`), with history action `start` (`Lifecycle::START`). It checks no permission: call it from trusted
+  code such as the approval listener. Once in a lifecycle state it is 422.
+- Concurrency: the row lock and the re-check mean two racing requests can never both leave `active`; a stale model
+  in memory is checked against the locked row (tested with 8 processes on MySQL 8.4 and PostgreSQL 16).
+- History: table `elgibor_lifecycle_history` (id, tenant, subject_type (morph class), subject_id (string: integer
+  and UUID keys), field, action, from_state, to_state, reason, actor_type, actor_id, created_at), indexed by
+  `(subject_type, subject_id, id)` and `(tenant, created_at)`. The tenant is the model's `tenant_id`, else
+  `TenantResolver::current()`, else `''`.
+- Limit `reason` length in your FormRequest (e.g. `max:1000`); the column is `text`.
+- States match `[A-Za-z0-9_.-]{1,64}`, actions are StudlyCase (they are the permission's Action segment).
+
+### Indonesian region codes
+
+```php
+use ElgiborSolution\Support\Validation\IndonesianRegionCode;
+
+'ktp_province' => ['required', new IndonesianRegionCode('province')],
+'ktp_city' => ['required', new IndonesianRegionCode('city', parent: 'ktp_province')],
+'ktp_district' => ['required', new IndonesianRegionCode('district', parent: 'ktp_city')],
+'ktp_village' => ['required', new IndonesianRegionCode('subdistrict', parent: 'ktp_district')],
+```
+
+Official Kemendagri dotted codes as used by `@elgiborsolution/indonesian-regions`: `province` `32`, `city` `32.73`,
+`district` `32.73.01`, `subdistrict` (kelurahan/desa, the default level) `32.73.01.1002` (ASCII digits only).
+`parent` is the dot path of another request field; when that field is a non-empty string the code must lie inside it
+(`32.73.01.1002` inside `32.73`); an empty or absent parent is not checked (use `required`). The rule checks the
+format only, not that the code exists in the dataset.
+
 ### Install commands
 
 ```php
@@ -247,11 +329,18 @@ exception; its users republish with `vendor:publish --force` instead.
 
 ## Permissions
 
-None. The package registers no routes and checks no abilities itself.
+None of its own. The package registers no routes. `HasLifecycle` checks the permissions the app declares in each
+lifecycle definition (e.g. `DataSales.Salesmen.Idle`) with the actor's `can()`; declare them in the app's or
+module's `permissions` config so laravel-authentication's `sync-permissions` creates them.
 
 ## Events
 
-None fired. `Payments\PaymentReceived` is the contract bank packages' paid events implement (one event per
+`Lifecycle\LifecycleTransitioned` (implements `ShouldDispatchAfterCommit`, `SerializesModels`), fired by every
+committed transition and by `startLifecycle()`: public `subject` (the model), `field`, `action` (`start` for
+`startLifecycle()`), `from` (?string), `to`, `reason` (?string), `actor` (?Authenticatable, null for system),
+`tenant` (string, `''` when none), `historyId` (int).
+
+`Payments\PaymentReceived` is the contract bank packages' paid events implement (one event per
 signature-verified, first-time settled payment, fired after commit; getters return values captured at settle time):
 
 | Method | Returns |
@@ -292,6 +381,9 @@ class WritePaymentJournal implements ShouldQueue
 
 ## Testing
 
+Lifecycle: test against the real tables (`RefreshDatabase`/`DatabaseMigrations`); `Event::fake([LifecycleTransitioned::class])`
+to assert the event; wrap system calls in `Lifecycle::asSystem()`. No fake: the row lock is the behaviour under test.
+
 `Sequence::fake()` (testing env only) swaps in `Testing\SequenceFake`: an in-memory counter with the same formats
 and validation, no table and no transaction needed; `issued()` and `assertIssued('INV/2026/12/0001')`.
 
@@ -313,7 +405,9 @@ Mark an intentional line with `// money-lint: ignore <reason>`.
 
 Real databases (CI job "Full suite + concurrency"): `SUPPORT_TEST_DATABASE=support_test_x SUPPORT_TEST_DRIVER=mysql|pgsql`
 (+ `SUPPORT_TEST_HOST`, `_PORT`, `_USER`, `_PASSWORD`) runs the whole suite there, including the race test
-(8 PHP processes take 500 numbers; no duplicates, no gaps, rolled-back numbers are reissued).
+(8 PHP processes take 500 numbers; no duplicates, no gaps, rolled-back numbers are reissued) and the lifecycle race
+tests (8 processes on one row: exactly one wins the same transition; concurrent toggling leaves an unbroken history
+chain).
 
 ## Performance
 
@@ -330,6 +424,10 @@ concurrency"); runs on shared runners vary by up to about 1.5x:
 SQLite (in memory, local 2 vCPU Xeon Gold 6138 VM): 6,810 / 10,737 numbers per second.
 
 Contended throughput is bounded by the commit rate on the one locked row; distinct keys or tenants scale independently.
+
+`transition()` (own transaction: lock-read, update, history insert; 3 queries): transitions per second on one row,
+measured 2026-12-28 on a local 2 vCPU Xeon Gold 6138 VM (PHP 8.4 in podman, databases in podman on tmpfs): SQLite in
+memory 551, PostgreSQL 16 158, MySQL 8.4 150. `allowedTransitions()` runs no queries of its own.
 
 ## Upgrading
 

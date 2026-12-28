@@ -28,8 +28,13 @@ class SupportServiceProvider extends ServiceProvider
             $this->publishes([__DIR__.'/../config/elgibor.php' => config_path('elgibor.php')], 'elgibor-config');
             $this->publishes([__DIR__.'/../database/migrations' => database_path('migrations')], 'elgibor-migrations');
         }
+        // One switch per migration, so an app that published one keeps loading the other.
+        $migrations = __DIR__.'/../database/migrations/';
         if (config('elgibor.numbering.migrations', true)) {
-            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+            $this->loadMigrationsFrom($migrations.'2026_12_27_000000_create_elgibor_sequences_table.php');
+        }
+        if (config('elgibor.lifecycle.migrations', true)) {
+            $this->loadMigrationsFrom($migrations.'2026_12_28_000000_create_elgibor_lifecycle_history_table.php');
         }
 
         // Inactive unless elgibor.responses.envelope; then only marked package routes are affected.

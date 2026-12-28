@@ -62,7 +62,7 @@ class IndonesianRegionCodeTest extends TestCase
 
         $v = Validator::make(['city' => '31.73'] + $ok, $rules);
         $this->assertFalse($v->passes());
-        $this->assertSame(['city'], array_keys($v->errors()->toArray()));
+        $this->assertSame(['city', 'district'], array_keys($v->errors()->toArray())); // the district is outside 31.73 too
 
         $v = Validator::make(['address' => ['village' => '32.71.01.1002']] + $ok, $rules);
         $this->assertSame(['address.village'], array_keys($v->errors()->toArray()));
