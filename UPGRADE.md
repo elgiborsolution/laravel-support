@@ -1,5 +1,23 @@
 # Upgrade guide
 
+## 1.2 -> 1.3
+
+No breaking changes. 1.3.0 adds one migration, `elgibor_lifecycle_history` (used by `HasLifecycle`), which the
+service provider loads:
+
+```bash
+php artisan migrate
+```
+
+Nothing changes for models that do not use `HasLifecycle`. Apps that published the support migrations and set
+`elgibor.numbering.migrations` to `false` now also get the lifecycle migration from the package; to own it too,
+publish again (existing files are kept) and set:
+
+```php
+// config/elgibor.php
+'lifecycle' => ['migrations' => false],
+```
+
 ## 1.1 -> 1.2
 
 No breaking changes. 1.2.0 adds one migration, `elgibor_sequences` (used by `Numbering\Sequence`), which the

@@ -75,4 +75,17 @@ return [
         'require_tenant' => false,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Lifecycle (ElgiborSolution\Support\Lifecycle, trait HasLifecycle)
+    |--------------------------------------------------------------------------
+    |
+    | migrations: the provider loads the `elgibor_lifecycle_history` migration.
+    | Set false when the app publishes it (vendor:publish --tag=elgibor-migrations).
+    |
+    */
+    'lifecycle' => [
+        'migrations' => true,
+    ],
+
 ];

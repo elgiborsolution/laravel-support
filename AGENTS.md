@@ -1,7 +1,8 @@
 # elgibor-solution/laravel-support
 
 Shared contracts for the Elgibor Laravel packages: JSON API envelope, package-scoped exception rendering,
-standard route groups, tenant resolver, payment event contract, install-command helpers and CI lints.
+standard route groups, tenant resolver, payment event contract, gapless numbering, status lifecycle, Indonesian
+region-code rule, install-command helpers and CI lints.
 Namespace `ElgiborSolution\Support`.
 
 ## Install
@@ -11,8 +12,9 @@ composer require elgibor-solution/laravel-support
 php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 ```
 
-- Provider `ElgiborSolution\Support\SupportServiceProvider` is auto-discovered. No routes. One migration,
-  `elgibor_sequences`, loaded unless `elgibor.numbering.migrations` is false (publish tag `elgibor-migrations`). Optional
+- Provider `ElgiborSolution\Support\SupportServiceProvider` is auto-discovered. No routes. Two migrations, each with
+  its own switch: `elgibor_sequences` (`elgibor.numbering.migrations`) and `elgibor_lifecycle_history`
+  (`elgibor.lifecycle.migrations`), both default true (publish tag `elgibor-migrations`). Optional
   env: `ELGIBOR_RESPONSE_ENVELOPE` (default false), `ELGIBOR_TENANT_USER_ATTRIBUTE`.
 - Publish tags: `elgibor-config`, `elgibor-migrations`.
 - Every Elgibor package requires it; apps rarely use it directly except to change tenancy rules or listen to
@@ -35,6 +37,13 @@ php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 | `Config\LegacyConfig` | `env(array $names): array` (call in config files), `assertAbsent(string $package, string $configKey, array $removed, array $removedEnv = [])` → `Exceptions\LegacyConfigException` everywhere except a warning in `MAINTENANCE_COMMANDS` and the install command declared for that config key; `installCommand(string $configKey, string $command)` (call in `register()`); `raise(LegacyConfigException, ?string $configKey = null)` (`@internal`, same semantics, used by `PackageRoutes`) |
 | `Scramble\ApiResponseExtension` (`@internal`) | dedoc/scramble return-type extension for every `ApiResponse` call (`success`, `created`, `paginated`, `error`); registered by the provider only when Scramble is installed (inert at runtime) |
 | `Numbering\Sequence` (facade of `Numbering\SequenceGenerator`, singleton) | `next(string $format, ?string $tenant = null, ?CarbonInterface $date = null, array $tokens = [], ?string $connection = null): string` (inside a transaction on that connection, else `Exceptions\SequenceOutsideTransactionException`), `nextWithGaps(...)` (`DB::transaction(..., 3)`: own transaction, or a savepoint of an open one, then as gapless as that), `peek(...)` (no increment, write PDO), `prepare(...): bool` (creates the row, value 0, idempotent; outside a transaction only), `seed(string $format, int $lastValue, ...): bool` (only raises; true when changed); `fake(): Testing\SequenceFake` |
+| `Lifecycle\Lifecycle` (final) | Definition: `make(string $field, ?string $permissions = null, ?string $initial = null, string $tenantAttribute = 'tenant_id'): self` (`$permissions` = `'Module.Resource'` prefix), `fromArray(array $config, ?string $permissions = null): self` (spec `lifecycle:` block: `field`, `initial`, `tenant_attribute`, `transitions[{action, from, to, permission?, reason_required?}]`; unknown keys throw), `transition(string $action, string\|array $from, string $to, ?string $permission = null, bool $reasonRequired = false): self`, `transitions(): array<string, Transition>`, `find(string $action): ?Transition`, `initialState(): ?string`, `states(): list<string>`, public readonly `field`, `tenantAttribute`; engine `apply(Model, string $action, ?string $reason = null, ?Authenticatable $actor = null): void`, `start(Model, ?Authenticatable $actor = null): void`, `allowed(Model, ?Authenticatable): list<Transition>`; static `asSystem(Closure): mixed`, `inSystemContext(): bool`; const `START` = `start`. Invalid definitions throw `InvalidArgumentException` |
+| `Lifecycle\Transition` (final) | readonly `action`, `from` (list), `to`, `permission`, `reasonRequired`; `allowsFrom(?string): bool` |
+| `Lifecycle\HasLifecycle` (trait) | abstract `lifecycle(): Lifecycle`; `transition(string $action, ?string $reason = null, ?Authenticatable $actor = null): static`, `startLifecycle(?Authenticatable $actor = null): static`, `allowedTransitions(?Authenticatable $user): list<string>`, `canTransition(string $action, ?Authenticatable $user): bool`, `lifecycleHistory(): Builder<LifecycleHistory>`, scope `whereTransitionAllowed(string $action)` |
+| `Lifecycle\LifecycleException` | `HttpException` + `ApiException`; consts/codes `FORBIDDEN` = `LIFECYCLE_FORBIDDEN` (403), `NOT_ALLOWED` = `LIFECYCLE_TRANSITION_NOT_ALLOWED` (422, also unknown action), `REASON_REQUIRED` = `LIFECYCLE_REASON_REQUIRED` (422) |
+| `Lifecycle\LifecycleTransitioned` | Event, `ShouldDispatchAfterCommit`, `SerializesModels`: public `subject` (Model), `field`, `action`, `?from`, `to`, `?reason`, `?actor` (Authenticatable), `tenant` (string), `historyId` (int) |
+| `Lifecycle\LifecycleHistory` | Eloquent model of `elgibor_lifecycle_history` (const `TABLE`; no `updated_at`; guarded) |
+| `Validation\IndonesianRegionCode` (final) | `ValidationRule` + `DataAwareRule`: `__construct(string $level = 'subdistrict', ?string $parent = null)`; levels (consts) `province` `NN`, `city` `NN.NN`, `district` `NN.NN.NN`, `subdistrict` `NN.NN.NN.NNNN`; `$parent` = dot path of a request field (each `*` replaced by the attribute's segment at that position) whose non-empty string or integer value must prefix the code + `.`; format only, not existence |
 | `Lint\Lint` (`@internal`) + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
 
 Routes: none.
@@ -51,14 +60,15 @@ Routes: none.
 - `tenancy.stancl`: use the initialized stancl/tenancy tenant (true).
 - `numbering.migrations`: the provider loads the `elgibor_sequences` migration (true).
 - `numbering.require_tenant`: throw when no tenant is passed and the resolver returns null (false).
+- `lifecycle.migrations`: the provider loads the `elgibor_lifecycle_history` migration (true).
 
 ## Permissions
 
-None.
+None of its own. `HasLifecycle` checks the app-declared 3-segment permission of each transition via `can()`.
 
 ## Events
 
-None fired. `Payments\PaymentReceived` is implemented by the paid events of laravel-payment-bni / -bri.
+`Lifecycle\LifecycleTransitioned` after every committed transition / `startLifecycle()` (after the outermost commit). `Payments\PaymentReceived` is implemented by the paid events of laravel-payment-bni / -bri.
 
 ## Testing in apps
 
@@ -102,6 +112,18 @@ None fired. `Payments\PaymentReceived` is implemented by the paid events of lara
   as `{SEQ}`, <= 191 bytes; custom token values `[A-Za-z0-9._-]{1,32}`; tenant <= 64, default
   `TenantResolver::current() ?? ''`; the counter never wraps and `seed()` never lowers it. Race test:
   tests/SequenceConcurrencyTest.php (real DB only).
+- Lifecycle: authorization (permission via `$actor->can($permission, $model)` + `TenantResolver::allows()` when the
+  model has a non-empty tenant attribute) runs before any state read, once on the caller's instance and again on the
+  locked row inside the transaction (never trust the in-memory model); a null actor throws `LogicException` unless
+  inside `Lifecycle::asSystem()` (static depth counter, restored in `finally`); never default to "system" silently.
+  The write is `SELECT ... FOR UPDATE` + re-check `from` against the locked row + `save()` on the locked instance +
+  history insert, all in one `transaction(..., 3)` on the model's connection (lock query drops global scopes but
+  excludes soft-deleted rows); the event implements
+  `ShouldDispatchAfterCommit`. History `subject_id` is a string (cast the key: PostgreSQL rejects varchar = integer).
+  Race tests: tests/LifecycleConcurrencyTest.php (real DB only; removing the lock fails both tests). `start()` checks
+  no permission (trusted callers only). Exception codes are API: never rename.
+- IndonesianRegionCode: ASCII digits only (`[0-9]`, `\z`); format per level matches the npm dataset (38/514/7,285/
+  83,762 codes, all `NN`/`NN.NN`/`NN.NN.NN`/`NN.NN.NN.NNNN`); no dataset bundled (no existence check).
 - Keep the package small: only what the shared contracts need. 1.x is strictly compatible; changing a public
   signature = major for every package.
 
