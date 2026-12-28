@@ -425,9 +425,9 @@ SQLite (in memory, local 2 vCPU Xeon Gold 6138 VM): 6,810 / 10,737 numbers per s
 
 Contended throughput is bounded by the commit rate on the one locked row; distinct keys or tenants scale independently.
 
-`transition()` (own transaction: lock-read, update, history insert; 3 queries): transitions per second on one row,
-measured 2026-12-28 on a local 2 vCPU Xeon Gold 6138 VM (PHP 8.4 in podman, databases in podman on tmpfs): SQLite in
-memory 551, PostgreSQL 16 158, MySQL 8.4 150. `allowedTransitions()` runs no queries of its own.
+`transition()` (own transaction: lock-read, update, history insert; 3 queries), transitions per second on one row,
+measured 2026-12-28 in the same CI job: MySQL 8.4 721, PostgreSQL 16 688. SQLite in memory (local 2 vCPU Xeon Gold
+6138 VM): 551. `allowedTransitions()` runs no queries of its own.
 
 ## Upgrading
 
