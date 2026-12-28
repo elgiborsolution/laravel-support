@@ -236,12 +236,20 @@ unknown keys throw). A transition's own `permission` wins over the prefix; witho
   `tenant_id` is set), else 403 `LIFECYCLE_FORBIDDEN` (before the state, so it is not revealed); a required reason is
   present after trimming (422 `LIFECYCLE_REASON_REQUIRED`). Then, in one transaction on the model's connection
   (3 attempts on deadlock; a savepoint inside an open transaction): `SELECT ... FOR UPDATE` on the row, the
-  current state must be a `from` state (422 `LIFECYCLE_TRANSITION_NOT_ALLOWED`), the status is saved (model events
+  permission and tenant checks run again against the locked row (403 still before the state; the caller's instance
+  may be stale or altered), the current state must be a `from` state (422 `LIFECYCLE_TRANSITION_NOT_ALLOWED`), the status is saved (model events
   fire), a history row is written, and `LifecycleTransitioned` is dispatched after the outermost commit (never on
-  rollback). The caller's instance gets the new status and `updated_at`.
+  rollback). The caller's instance gets the new status and `updated_at`; if an outer transaction later rolls back,
+  that instance still shows the new status (reload it with `refresh()`).
+- The lifecycle only guards changes made through it: a direct update of the status column (`update()`,
+  `fill()`, mass assignment) bypasses permission, history and event. Keep the column out of `$fillable` and out of
+  your FormRequests' `validated()` data, and change it only through `transition()` / `startLifecycle()`.
+- Soft-deleted rows cannot be transitioned (`ModelNotFoundException`, 404). Other global scopes are not applied to
+  the lock query; the tenant check covers tenancy.
 - Actor: `null` throws `LogicException` unless the code runs inside `Lifecycle::asSystem(fn () => ...)` (queued
   jobs, schedules, listeners); the history then stores no actor. An actor passed inside `asSystem()` is still
-  authorized.
+  authorized. The flag is a static counter (per process, restored in `finally`): it is not isolated between
+  coroutines (Octane with Swoole/OpenSwoole coroutines), so do not run request code concurrently with `asSystem()` there.
 - `startLifecycle(?Authenticatable $actor = null)` sets `initial` from null or any state outside the lifecycle
   (e.g. `pending`), with history action `start` (`Lifecycle::START`). It checks no permission: call it from trusted
   code such as the approval listener. Once in a lifecycle state it is 422.
@@ -267,8 +275,11 @@ use ElgiborSolution\Support\Validation\IndonesianRegionCode;
 
 Official Kemendagri dotted codes as used by `@elgiborsolution/indonesian-regions`: `province` `32`, `city` `32.73`,
 `district` `32.73.01`, `subdistrict` (kelurahan/desa, the default level) `32.73.01.1002` (ASCII digits only).
-`parent` is the dot path of another request field; when that field is a non-empty string the code must lie inside it
-(`32.73.01.1002` inside `32.73`); an empty or absent parent is not checked (use `required`). The rule checks the
+`parent` is the dot path of another request field; when that field is a non-empty string (or an integer, e.g. a
+JSON `32`) the code must lie inside it (`32.73.01.1002` inside `32.73`); an empty or absent parent is not checked
+(use `required`). In repeaters each `*` takes the attribute's index:
+`'addresses.*.village' => [new IndonesianRegionCode('subdistrict', parent: 'addresses.*.district')]` compares each
+row with its own district. The rule checks the
 format only, not that the code exists in the dataset.
 
 ### Install commands

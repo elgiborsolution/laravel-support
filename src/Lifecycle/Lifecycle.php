@@ -202,7 +202,7 @@ final class Lifecycle
             throw LifecycleException::reasonRequired();
         }
 
-        $this->write($model, $action, $reason, $actor, fn (?string $current) => $transition->allowsFrom($current)
+        $this->write($model, $action, $reason, $actor, $transition->permission, fn (?string $current) => $transition->allowsFrom($current)
             ? $transition->to
             : throw LifecycleException::notAllowed("Action [$action] is not allowed from state [".($current ?? 'none').'].'));
     }
@@ -220,7 +220,7 @@ final class Lifecycle
         $this->authorize($model, $actor, null);
         $states = $this->states();
 
-        $this->write($model, self::START, null, $actor, fn (?string $current) => $current === null || ! in_array($current, $states, true)
+        $this->write($model, self::START, null, $actor, null, fn (?string $current) => $current === null || ! in_array($current, $states, true)
             ? $initial
             : throw LifecycleException::notAllowed("The lifecycle has already started (state [$current])."));
     }
@@ -265,7 +265,7 @@ final class Lifecycle
     }
 
     /** @param Closure(?string): string $next the new state for the locked current state, or throw */
-    private function write(Model $model, string $action, ?string $reason, ?Authenticatable $actor, Closure $next): void
+    private function write(Model $model, string $action, ?string $reason, ?Authenticatable $actor, ?string $permission, Closure $next): void
     {
         if (! $model->exists) {
             throw new LogicException('Lifecycle transitions need a saved model.');
@@ -273,11 +273,18 @@ final class Lifecycle
         $db = $model->getConnection();
         $field = $this->field;
 
-        [$from, $to, $locked, $tenant, $historyId] = $db->transaction(function () use ($db, $model, $field, $action, $reason, $actor, $next) {
-            $locked = $model->newQueryWithoutScopes()->whereKey($model->getKey())->lockForUpdate()->first();
+        [$from, $to, $locked, $tenant, $historyId] = $db->transaction(function () use ($db, $model, $field, $action, $reason, $actor, $permission, $next) {
+            // Other global scopes (e.g. an app tenant scope) are dropped: the tenant is checked below. Trashed rows stay out.
+            $query = $model->newQueryWithoutScopes()->whereKey($model->getKey());
+            if (method_exists($model, 'getQualifiedDeletedAtColumn')) {
+                $query->whereNull($model->getQualifiedDeletedAtColumn());
+            }
+            $locked = $query->lockForUpdate()->first();
             if (! $locked instanceof Model) {
                 throw (new ModelNotFoundException)->setModel($model::class, [$model->getKey()]);
             }
+            // Authorize again against the locked row (the caller's instance may be stale or altered), before the state.
+            $this->authorize($locked, $actor, $permission);
             $from = self::raw($locked->getRawOriginal($field));
             $to = $next($from);
             $locked->forceFill([$field => $to])->save();

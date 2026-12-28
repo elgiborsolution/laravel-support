@@ -78,6 +78,27 @@ class IndonesianRegionCodeTest extends TestCase
         $this->assertFalse(Validator::make(['p' => '33', 'v' => '32.73.01.1002'], ['v' => [new IndonesianRegionCode('subdistrict', parent: 'p')]])->passes());
     }
 
+    public function test_a_wildcard_parent_uses_the_same_repeater_row(): void
+    {
+        $rules = ['addresses.*.village' => [new IndonesianRegionCode('subdistrict', parent: 'addresses.*.district')]];
+        $data = ['addresses' => [
+            ['district' => '32.73.01', 'village' => '32.73.01.1002'],
+            ['district' => '32.73.02', 'village' => '32.73.01.1002'], // row 1: village outside its own district
+        ]];
+
+        $v = Validator::make($data, $rules);
+        $this->assertSame(['addresses.1.village'], array_keys($v->errors()->toArray()));
+        $this->assertStringContainsString('selected district', $v->errors()->first('addresses.1.village'));
+    }
+
+    public function test_an_integer_parent_is_compared_as_a_code(): void
+    {
+        $rules = ['city' => [new IndonesianRegionCode('city', parent: 'province')]];
+
+        $this->assertTrue(Validator::make(['province' => 32, 'city' => '32.73'], $rules)->passes());
+        $this->assertFalse(Validator::make(['province' => 33, 'city' => '32.73'], $rules)->passes());
+    }
+
     public function test_the_message_names_the_attribute_and_level(): void
     {
         $v = Validator::make(['ktp_village' => 'x'], ['ktp_village' => [new IndonesianRegionCode('subdistrict')]]);

@@ -12,14 +12,14 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   the required reason, then locks the row (`SELECT ... FOR UPDATE`), re-checks the current state, saves it and writes
   a history row in one transaction. `startLifecycle()` enters the initial state. A null actor is accepted only inside
   `Lifecycle::asSystem()`. Query helpers `allowedTransitions($user)`, `canTransition()`, `lifecycleHistory()`, scope
-  `whereTransitionAllowed()`.
+  `whereTransitionAllowed()`. Authorization is re-checked against the locked row; soft-deleted rows are refused.
 - `Lifecycle\LifecycleException` (`HttpException` + `ApiException`): `LIFECYCLE_FORBIDDEN` (403),
   `LIFECYCLE_TRANSITION_NOT_ALLOWED` (422), `LIFECYCLE_REASON_REQUIRED` (422).
 - Event `Lifecycle\LifecycleTransitioned`, dispatched after commit.
 - Migration `elgibor_lifecycle_history` (model `Lifecycle\LifecycleHistory`), loaded by the provider (config
   `elgibor.lifecycle.migrations`, default true), publishable with tag `elgibor-migrations`.
 - Validation rule `Validation\IndonesianRegionCode`: dotted Kemendagri code format per level (province, city,
-  district, subdistrict) and parent consistency; format only.
+  district, subdistrict) and parent consistency (wildcard parents in repeaters, integer parents); format only.
 
 ### Changed
 

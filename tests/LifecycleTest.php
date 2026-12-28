@@ -10,6 +10,7 @@ use ElgiborSolution\Support\Lifecycle\LifecycleTransitioned;
 use ElgiborSolution\Support\Lifecycle\Transition;
 use ElgiborSolution\Support\Tests\Fixtures\LifecycleItem;
 use ElgiborSolution\Support\Tests\Fixtures\LifecycleUser;
+use ElgiborSolution\Support\Tests\Fixtures\SoftLifecycleItem;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -36,6 +37,7 @@ class LifecycleTest extends TestCase
             $table->string('status', 32)->nullable();
             $table->string('name')->default('');
             $table->timestamps();
+            $table->softDeletes();
         });
         // Like laravel-auth: a permission is an ability the user holds.
         Gate::before(fn ($user, string $ability) => $user instanceof LifecycleUser && in_array($ability, $user->permissions, true) ? true : null);
@@ -227,6 +229,31 @@ class LifecycleTest extends TestCase
         Gate::define('elgibor.tenant-access', fn ($user, string $tenant) => $user->tenant_id === 'central' || $user->tenant_id === $tenant);
         $item->transition('Idle', 'x', $this->user(tenant: 'central'));
         $this->assertSame('idle', $item->fresh()->status);
+    }
+
+    public function test_authorization_uses_the_locked_row_not_the_in_memory_tenant(): void
+    {
+        $item = $this->item(tenant: 't2');
+        $item->tenant_id = 't1'; // altered in memory (or stale): the t1 actor passes the early check only
+
+        $this->assertLifecycleError(403, 'LIFECYCLE_FORBIDDEN', fn () => $item->transition('Idle', 'x', $this->user(tenant: 't1')));
+        $this->assertSame('active', $item->fresh()->status);
+        $this->assertSame(0, LifecycleHistory::count());
+
+        // Still 403 (not 422) when the locked row's state would refuse the action too.
+        $resigned = $this->item('resigned', 't2');
+        $resigned->tenant_id = 't1';
+        $resigned->status = 'idle';
+        $this->assertLifecycleError(403, 'LIFECYCLE_FORBIDDEN', fn () => $resigned->transition('Activate', actor: $this->user(tenant: 't1')));
+    }
+
+    public function test_soft_deleted_rows_cannot_be_transitioned(): void
+    {
+        $item = SoftLifecycleItem::create(['status' => 'active', 'tenant_id' => 't1']);
+        $item->delete();
+
+        $this->expectException(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+        $item->transition('Idle', 'x', $this->user());
     }
 
     public function test_a_from_state_not_listed_is_422_not_allowed(): void

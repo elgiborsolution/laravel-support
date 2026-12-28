@@ -43,7 +43,7 @@ php artisan vendor:publish --tag=elgibor-config   # optional, config/elgibor.php
 | `Lifecycle\LifecycleException` | `HttpException` + `ApiException`; consts/codes `FORBIDDEN` = `LIFECYCLE_FORBIDDEN` (403), `NOT_ALLOWED` = `LIFECYCLE_TRANSITION_NOT_ALLOWED` (422, also unknown action), `REASON_REQUIRED` = `LIFECYCLE_REASON_REQUIRED` (422) |
 | `Lifecycle\LifecycleTransitioned` | Event, `ShouldDispatchAfterCommit`, `SerializesModels`: public `subject` (Model), `field`, `action`, `?from`, `to`, `?reason`, `?actor` (Authenticatable), `tenant` (string), `historyId` (int) |
 | `Lifecycle\LifecycleHistory` | Eloquent model of `elgibor_lifecycle_history` (const `TABLE`; no `updated_at`; guarded) |
-| `Validation\IndonesianRegionCode` (final) | `ValidationRule` + `DataAwareRule`: `__construct(string $level = 'subdistrict', ?string $parent = null)`; levels (consts) `province` `NN`, `city` `NN.NN`, `district` `NN.NN.NN`, `subdistrict` `NN.NN.NN.NNNN`; `$parent` = dot path of a request field whose non-empty string value must prefix the code + `.`; format only, not existence |
+| `Validation\IndonesianRegionCode` (final) | `ValidationRule` + `DataAwareRule`: `__construct(string $level = 'subdistrict', ?string $parent = null)`; levels (consts) `province` `NN`, `city` `NN.NN`, `district` `NN.NN.NN`, `subdistrict` `NN.NN.NN.NNNN`; `$parent` = dot path of a request field (each `*` replaced by the attribute's segment at that position) whose non-empty string or integer value must prefix the code + `.`; format only, not existence |
 | `Lint\Lint` (`@internal`) + `bin/esol-lint` | `readme(string $file): array`, `money(array $paths): array`; CLI `esol-lint readme [README.md]`, `esol-lint money <path>...` |
 
 Routes: none.
@@ -113,10 +113,12 @@ None of its own. `HasLifecycle` checks the app-declared 3-segment permission of 
   `TenantResolver::current() ?? ''`; the counter never wraps and `seed()` never lowers it. Race test:
   tests/SequenceConcurrencyTest.php (real DB only).
 - Lifecycle: authorization (permission via `$actor->can($permission, $model)` + `TenantResolver::allows()` when the
-  model has a non-empty tenant attribute) runs before any state read; a null actor throws `LogicException` unless
+  model has a non-empty tenant attribute) runs before any state read, once on the caller's instance and again on the
+  locked row inside the transaction (never trust the in-memory model); a null actor throws `LogicException` unless
   inside `Lifecycle::asSystem()` (static depth counter, restored in `finally`); never default to "system" silently.
   The write is `SELECT ... FOR UPDATE` + re-check `from` against the locked row + `save()` on the locked instance +
-  history insert, all in one `transaction(..., 3)` on the model's connection; the event implements
+  history insert, all in one `transaction(..., 3)` on the model's connection (lock query drops global scopes but
+  excludes soft-deleted rows); the event implements
   `ShouldDispatchAfterCommit`. History `subject_id` is a string (cast the key: PostgreSQL rejects varchar = integer).
   Race tests: tests/LifecycleConcurrencyTest.php (real DB only; removing the lock fails both tests). `start()` checks
   no permission (trusted callers only). Exception codes are API: never rename.
